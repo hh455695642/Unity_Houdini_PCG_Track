@@ -153,7 +153,8 @@ namespace PCG.CityRoad.Editor
                 }
 
                 SessionState.SetBool(GetSessionKey(root), false);
-                if (changed && root.gameObject.scene.IsValid())
+                // Play Mode restores visibility in its temporary scene copy.
+                if (changed && root.gameObject.scene.IsValid() && !EditorApplication.isPlayingOrWillChangePlaymode)
                     EditorSceneManager.MarkSceneDirty(root.gameObject.scene);
             }
             finally
@@ -518,6 +519,10 @@ namespace PCG.CityRoad.Editor
 
         public void OnProcessScene(Scene scene, BuildReport report)
         {
+            // Unity also invokes this callback as it loads the Editor Play Mode scene.
+            if (report == null && EditorApplication.isPlayingOrWillChangePlaymode)
+                return;
+
             if (!CityRoadLivePreviewController.ValidateBakedScene(scene, out string validation))
             {
                 throw new BuildFailedException(

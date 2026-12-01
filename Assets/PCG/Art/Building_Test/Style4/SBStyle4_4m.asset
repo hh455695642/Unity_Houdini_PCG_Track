@@ -172,6 +172,41 @@ MonoBehaviour:
     _trim: []
     _roofSurface: []
     _attachments: []
+    _arcade:
+      _modules:
+      - _prefab: {fileID: 1558574174919986281, guid: c548e67f68c8ffe40880ad032317a764,
+          type: 3}
+        _role: 0
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      - _prefab: {fileID: 5932618323861948981, guid: 91e740566c38e50419ea461087ccee9c,
+          type: 3}
+        _role: 1
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      - _prefab: {fileID: 4905812205072792537, guid: de1a5908f2b08144cad85bf43104575f,
+          type: 3}
+        _role: 2
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      - _prefab: {fileID: 7644103215389065304, guid: c47c75d257872fe42a1533b6c0b585ef,
+          type: 3}
+        _role: 3
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      _listMigrated: 1
+      _column: {fileID: 0}
+      _beam: {fileID: 0}
+      _soffit: {fileID: 0}
+      _paving: {fileID: 0}
   _upper:
     _height: 3
     _facade:
@@ -419,6 +454,11 @@ MonoBehaviour:
       _connectionLengthRange: {x: 0, y: 0}
       _style3Anchors: []
     _attachments: []
+  _arcadeMigrated: 1
+  _arcadeColumn: {fileID: 0}
+  _arcadeBeam: {fileID: 0}
+  _arcadeSoffitPrefab: {fileID: 0}
+  _arcadePavingPrefab: {fileID: 0}
   _groundFacade: []
   _upperFacade: []
   _sideRear: []

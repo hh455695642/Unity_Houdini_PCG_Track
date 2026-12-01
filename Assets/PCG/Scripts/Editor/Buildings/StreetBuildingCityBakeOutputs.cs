@@ -8,7 +8,7 @@ namespace PCGBike.Editor.Buildings
     /// <summary>编辑期城市 Bake 的输出边界；数据、碰撞和独立 LOD 不参与近景合并。</summary>
     public static class StreetBuildingCityBakeOutputs
     {
-        static readonly string[] VisualOutputs = { "OUT_BUILDING_LOD0", "OUT_DETAIL_INSTANCES" };
+        static readonly string[] VisualOutputs = { "OUT_BUILDING_LOD0", "OUT_DETAIL_INSTANCES", "OUT_GROUND_ARCADE_STRUCTURE" };
         static readonly string[] NonVisualOutputs = {
             "OUT_BUILDING_METADATA", "OUT_BUILDING_COLLISION", "OUT_BUILDING_LOD1", "OUT_BUILDING_LOD2",
             "OUT_BUILDING_FOOTPRINT", "OUT_FOOTPRINT", "OUT_BUILDING_DEBUG", "OUT_DEBUG"

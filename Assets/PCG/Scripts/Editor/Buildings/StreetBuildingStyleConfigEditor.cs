@@ -14,6 +14,8 @@ namespace PCGBike.Editor.Buildings
         private readonly HashSet<string> _advanced = new();
         private string _auditReport;
         private bool _audited;
+        private string _missingFocusPath;
+        private bool _scrollToMissing;
         private static readonly (string Property, string Label)[] Groups =
         {
             ("_ground", "首层"),
@@ -40,12 +42,14 @@ namespace PCGBike.Editor.Buildings
             }
             EditorGUILayout.LabelField("风格总配置", EditorStyles.boldLabel);
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_cellWidth"), new GUIContent("单元宽度 (m)"));
+            var arcadeCandidates = StreetBuildingStyleValidator.InspectArcadeModules(currentStyle);
 
             foreach ((string property, string label) in Groups)
             {
                 EditorGUILayout.Space(4);
                 var layer = serializedObject.FindProperty(property);
                 int count = StreetBuildingModuleAuthoring.Lists.Sum(n => layer.FindPropertyRelative(n).arraySize);
+                if (property == "_ground") count += arcadeCandidates.Count;
                 layer.isExpanded = EditorGUILayout.Foldout(layer.isExpanded, $"{label} · {count} 个模块", true);
                 if (!layer.isExpanded) continue;
                 EditorGUI.indentLevel++;
@@ -64,21 +68,34 @@ namespace PCGBike.Editor.Buildings
                     if (property != "_roof" && field.Item1 == "_roofSurface" && list.arraySize == 0) continue;
                     DrawModules(list, property, field.Item1,
                         property != "_roof" && field.Item1 == "_facade" ? "墙面 / 门窗" : field.Item2);
+                    if (property == "_ground" && field.Item1 == "_facade")
+                        DrawArcadeModules(layer.FindPropertyRelative("_arcade"), currentStyle, arcadeCandidates);
                 }
                 EditorGUI.indentLevel--;
             }
-            if (serializedObject.ApplyModifiedProperties()) _audited = false;
+            if (serializedObject.ApplyModifiedProperties())
+            {
+                InvalidateAudit();
+                arcadeCandidates = StreetBuildingStyleValidator.InspectArcadeModules(currentStyle);
+            }
 
             StreetBuildingStyleConfig style = (StreetBuildingStyleConfig)target;
-            int total = style.EnumerateModules().Count();
-            int enabled = style.EnumerateModules().Count(item => item.Module != null && item.Module.Enabled);
-            int missing = style.EnumerateModules().Count(item => item.Module == null || (item.Module.Enabled && item.Module.Prefab == null));
-            EditorGUILayout.HelpBox($"模块总数 {total} / 启用 {enabled} / 启用但缺失 Prefab {missing}",
+            string arcadeMissing = StreetBuildingStyleValidator.MissingArcadePrefabMessage(arcadeCandidates);
+            if (!string.IsNullOrEmpty(arcadeMissing))
+                EditorGUILayout.HelpBox(arcadeMissing, MessageType.Warning);
+            var modules = style.EnumerateModules().ToArray();
+            int total = modules.Length + arcadeCandidates.Count;
+            int enabled = modules.Count(item => item.Module != null && item.Module.Enabled)
+                + arcadeCandidates.Count(item => item.Module?.Enabled == true);
+            int missing = modules.Count(item => item.Module == null || (item.Module.Enabled && item.Module.Prefab == null))
+                + arcadeCandidates.Count(item => item.Module == null || (item.Module.Enabled && item.Module.Prefab == null));
+            EditorGUILayout.HelpBox($"模块总数 {total} / 启用 {enabled} / 启用但缺失 Prefab {missing} / " +
+                $"骑楼用途可用 {UsableRoleCount(arcadeCandidates)}/{StreetBuildingStyleValidator.ArcadeSlots.Count}",
                 missing == 0 ? MessageType.Info : MessageType.Error);
 
             using (new EditorGUILayout.HorizontalScope())
             {
-                if (GUILayout.Button("定位首个缺失模块")) PingFirstMissing(style);
+                if (GUILayout.Button("定位首个缺失模块")) LocateFirstMissing(style);
             }
             using (new EditorGUILayout.HorizontalScope())
             {
@@ -97,12 +114,189 @@ namespace PCGBike.Editor.Buildings
                 }
         }
 
+        private static int UsableRoleCount(IReadOnlyList<StreetBuildingArcadeCandidate> candidates) =>
+            candidates.Where(candidate => candidate.IsUsable).Select(candidate => candidate.Module.Role).Distinct().Count();
+
+        private static string ArcadeRoleName(int role) =>
+            StreetBuildingStyleValidator.ArcadeSlots.FirstOrDefault(slot => (int)slot.Role == role).Label
+                ?? $"未知 ({role})";
+
+        private void DrawArcadeModules(SerializedProperty arcade, StreetBuildingStyleConfig style,
+            IReadOnlyList<StreetBuildingArcadeCandidate> candidates)
+        {
+            int total = StreetBuildingStyleValidator.ArcadeSlots.Count;
+            arcade.isExpanded = EditorGUILayout.Foldout(arcade.isExpanded,
+                $"骑楼构件 · {candidates.Count} 条模块 · {UsableRoleCount(candidates)}/{total} 种用途可用", true);
+            if (!arcade.isExpanded) return;
+            using var indent = new EditorGUI.IndentLevelScope();
+            if (style.NeedsArcadeMigration)
+            {
+                DrawMissingFocus(arcade.propertyPath);
+                EditorGUILayout.HelpBox("当前素材仍存放在旧版字段。本组显示现有 Prefab，迁移后可编辑。", MessageType.Info);
+                if (GUILayout.Button("迁移骑楼构件（保留 Prefab 引用）"))
+                {
+                    serializedObject.ApplyModifiedProperties();
+                    StreetBuildingLayerMigration.MigrateArcade(style);
+                    serializedObject.Update();
+                    InvalidateAudit();
+                    GUIUtility.ExitGUI();
+                }
+                using (new EditorGUI.DisabledScope(true))
+                    foreach (var candidate in candidates)
+                        if (candidate.Module != null)
+                            EditorGUILayout.ObjectField(ArcadeRoleName((int)candidate.Module.Role),
+                                candidate.Module.Prefab, typeof(GameObject), false);
+                return;
+            }
+
+            var list = arcade.FindPropertyRelative("_modules");
+            int[] roles = StreetBuildingStyleValidator.ArcadeSlots.Select(slot => (int)slot.Role).ToArray();
+            for (int index = 0; index < list.arraySize; index++)
+            {
+                var entry = list.GetArrayElementAtIndex(index);
+                var prefab = entry.FindPropertyRelative("_prefab");
+                var role = entry.FindPropertyRelative("_role");
+                var enabled = entry.FindPropertyRelative("_enabled");
+                var weight = entry.FindPropertyRelative("_weight");
+                using var row = new EditorGUILayout.VerticalScope(EditorStyles.helpBox);
+                DrawMissingFocus(entry.propertyPath);
+                if (DrawModuleHeader(list, index, entry, prefab, enabled)) return;
+                EditorGUILayout.LabelField($"{ArcadeRoleName(role.intValue)} · 权重 {weight.floatValue:0.###}" +
+                    (enabled.boolValue ? "" : " · 已停用"), EditorStyles.miniLabel);
+                var candidate = candidates[index];
+                foreach (string issue in candidate.Report.Errors)
+                    EditorGUILayout.HelpBox(issue, MessageType.Warning);
+                if (!entry.isExpanded) continue;
+
+                EditorGUILayout.PropertyField(prefab, new GUIContent("模块 Prefab"));
+                Popup(role, "模块用途", roles, ArcadeRoleName);
+                EditorGUILayout.PropertyField(weight, new GUIContent("随机选中权重",
+                    "满足整栋安装条件的同用途素材之间的相对权重。每栋按用途选一次。"));
+                bool advanced = EditorGUILayout.Foldout(_advanced.Contains(entry.propertyPath), "高级约束", true);
+                if (advanced) _advanced.Add(entry.propertyPath); else _advanced.Remove(entry.propertyPath);
+                if (advanced && roles.Contains(role.intValue))
+                    DrawArcadeConstraints(entry, StreetBuildingStyleValidator.ArcadeSlots[role.intValue], candidate);
+            }
+
+            foreach (var slot in StreetBuildingStyleValidator.ArcadeSlots)
+            {
+                string issue = StreetBuildingStyleValidator.ArcadeCoverageIssue(slot, candidates);
+                if (string.IsNullOrEmpty(issue)) continue;
+                DrawMissingFocus(MissingArcadeRolePath(list, slot.Role));
+                using var status = new EditorGUILayout.HorizontalScope();
+                EditorGUILayout.HelpBox(issue, MessageType.Warning);
+                if (GUILayout.Button("添加" + slot.Label, GUILayout.Width(95)))
+                {
+                    AddArcadeModule(arcade, list, slot.Role);
+                    return;
+                }
+            }
+
+            if (GUILayout.Button("添加骑楼模块"))
+            {
+                var menu = new GenericMenu();
+                foreach (var slot in StreetBuildingStyleValidator.ArcadeSlots)
+                    menu.AddItem(new GUIContent(slot.Label), false, () =>
+                    {
+                        serializedObject.Update();
+                        var config = serializedObject.FindProperty("_ground").FindPropertyRelative("_arcade");
+                        AddArcadeModule(config, config.FindPropertyRelative("_modules"), slot.Role);
+                        if (serializedObject.ApplyModifiedProperties()) InvalidateAudit();
+                        Repaint();
+                    });
+                menu.ShowAsContext();
+            }
+        }
+
+        private static string MissingArcadeRolePath(SerializedProperty list, StreetBuildingArcadeRole role) =>
+            $"{list.propertyPath}.missing.{(int)role}";
+
+        private static void AddArcadeModule(SerializedProperty arcade, SerializedProperty list, StreetBuildingArcadeRole role)
+        {
+            arcade.FindPropertyRelative("_listMigrated").boolValue = true;
+            int index = list.arraySize;
+            list.InsertArrayElementAtIndex(index);
+            var entry = list.GetArrayElementAtIndex(index);
+            entry.FindPropertyRelative("_prefab").objectReferenceValue = null;
+            entry.FindPropertyRelative("_role").intValue = (int)role;
+            entry.FindPropertyRelative("_enabled").boolValue = true;
+            entry.FindPropertyRelative("_weight").floatValue = 1f;
+            entry.FindPropertyRelative("_fitRange").vector2Value = Vector2.zero;
+            entry.FindPropertyRelative("_depthRange").vector2Value = Vector2.zero;
+            entry.isExpanded = true;
+        }
+
+        private static void DrawArcadeConstraints(SerializedProperty entry, StreetBuildingArcadeSlot slot,
+            StreetBuildingArcadeCandidate candidate)
+        {
+            EditorGUILayout.LabelField(slot.Placement, EditorStyles.wordWrappedLabel);
+            Bounds bounds = candidate.Bounds;
+            if (candidate.Module?.Enabled == false)
+                StreetBuildingStyleValidator.TryGetLocalBounds(candidate.Module.Prefab, out bounds);
+            EditorGUILayout.LabelField("模型尺寸 (m)", bounds.size.Equals(Vector3.zero) ? "—"
+                : $"宽 X {bounds.size.x:0.###} / 高 Y {bounds.size.y:0.###} / 深 Z {bounds.size.z:0.###}");
+            string Limit(float size) => size > 0f ? size.ToString("0.###") : "—";
+            EditorGUILayout.LabelField("安装尺寸上限 (m)",
+                $"宽 X {Limit(slot.MaxSize.x)} / 高 Y {Limit(slot.MaxSize.y)} / 深 Z {Limit(slot.MaxSize.z)}");
+            DrawArcadeRange(entry.FindPropertyRelative("_fitRange"),
+                slot.Role == StreetBuildingArcadeRole.Column ? "可适配净高 (m)" : "可适配跨宽 (m)");
+            if (slot.Role is StreetBuildingArcadeRole.Soffit or StreetBuildingArcadeRole.Paving)
+                DrawArcadeRange(entry.FindPropertyRelative("_depthRange"), "可适配廊深 (m)");
+        }
+
+        private static void DrawArcadeRange(SerializedProperty property, string label)
+        {
+            var title = new GUIContent(label, "作用于本栋全部安装位置。最大值为 0 时不限上限。");
+            Rect rect = EditorGUILayout.GetControlRect();
+            using var propertyScope = new EditorGUI.PropertyScope(rect, title, property);
+            rect = EditorGUI.PrefixLabel(rect, title);
+            using var indent = new EditorGUI.IndentLevelScope(-EditorGUI.indentLevel);
+            Vector2 range = property.vector2Value;
+            float fieldWidth = Mathf.Max(1f, (rect.width - 8f) * .5f);
+            float labelWidth = EditorGUIUtility.labelWidth;
+            EditorGUIUtility.labelWidth = 33f;
+            EditorGUI.BeginChangeCheck();
+            float minimum = EditorGUI.FloatField(new Rect(rect.x, rect.y, fieldWidth, rect.height), "最小", range.x);
+            float maximum = EditorGUI.FloatField(new Rect(rect.x + fieldWidth + 8f, rect.y, fieldWidth, rect.height), "最大", range.y);
+            if (EditorGUI.EndChangeCheck()) property.vector2Value = new Vector2(minimum, maximum);
+            EditorGUIUtility.labelWidth = labelWidth;
+        }
+
+        private void DrawMissingFocus(string path)
+        {
+            if (_missingFocusPath != path) return;
+            EditorGUILayout.LabelField("已定位的缺失项", EditorStyles.boldLabel);
+            if (Event.current.type != EventType.Repaint) return;
+            var rect = GUILayoutUtility.GetLastRect();
+            EditorGUI.DrawRect(new Rect(rect.x, rect.y, 3f, rect.height), new Color(1f, .66f, .16f));
+            if (_scrollToMissing)
+            {
+                GUI.ScrollTo(rect);
+                _scrollToMissing = false;
+            }
+        }
+
+        private void InvalidateAudit()
+        {
+            _audited = false;
+            _auditReport = null;
+            _missingFocusPath = null;
+            _scrollToMissing = false;
+        }
+
         private void Audit()
         {
             serializedObject.Update();
-            var issues = StreetBuildingModuleAuthoring.Audit(serializedObject);
-            _auditReport = issues.Count == 0 ? "未发现配置问题。" : string.Join("\n", issues.Select(x =>
-                $"{x.Path}: {x.Message}" + (x.Fix != null ? " [可修复]" : " [需手动处理]")));
+            var style = (StreetBuildingStyleConfig)target;
+            var lines = StreetBuildingModuleAuthoring.Audit(serializedObject).Select(issue =>
+                $"{issue.Path}: {issue.Message}" + (issue.Fix != null ? " [可修复]" : " [需手动处理]")).ToList();
+            var candidates = StreetBuildingStyleValidator.InspectArcadeModules(style);
+            foreach (var candidate in candidates)
+                lines.AddRange(candidate.Report.Errors.Select(error =>
+                    $"首层 / 骑楼构件 [{candidate.Index + 1}] {error} [需手动处理]"));
+            string missing = StreetBuildingStyleValidator.MissingArcadePrefabMessage(candidates);
+            if (!string.IsNullOrEmpty(missing)) lines.Add(missing);
+            _auditReport = lines.Count == 0 ? "未发现配置问题。" : string.Join("\n", lines);
             _audited = true;
         }
 
@@ -122,25 +316,8 @@ namespace PCGBike.Editor.Buildings
                 var enabled = e.FindPropertyRelative("_enabled");
                 using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
                 {
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        // 标题行使用独立矩形，避免父级缩进与 Foldout 左侧箭头挤进勾选框。
-                        Rect header = EditorGUILayout.GetControlRect();
-                        using (new EditorGUI.IndentLevelScope(-EditorGUI.indentLevel))
-                        {
-                            EditorGUI.PropertyField(new Rect(header.x, header.y, 18, header.height),
-                                enabled, new GUIContent(string.Empty, "参与生成"));
-                            Rect foldout = new Rect(header.x + 40, header.y,
-                                Mathf.Max(0, header.width - 40), header.height);
-                            e.isExpanded = EditorGUI.Foldout(foldout, e.isExpanded,
-                                prefab.objectReferenceValue != null ? prefab.objectReferenceValue.name : "未指定 Prefab", true);
-                        }
-                        using (new EditorGUI.DisabledScope(i == 0))
-                            if (GUILayout.Button("↑", GUILayout.Width(24))) { list.MoveArrayElement(i, i - 1); break; }
-                        using (new EditorGUI.DisabledScope(i == list.arraySize - 1))
-                            if (GUILayout.Button("↓", GUILayout.Width(24))) { list.MoveArrayElement(i, i + 1); break; }
-                        if (GUILayout.Button("−", GUILayout.Width(24))) { list.DeleteArrayElementAtIndex(i); break; }
-                    }
+                    DrawMissingFocus(e.propertyPath);
+                    if (DrawModuleHeader(list, i, e, prefab, enabled)) break;
                     EditorGUILayout.LabelField($"{StreetBuildingModuleAuthoring.RoleName(role.intValue)} · 宽 {width.intValue} 格 ({width.intValue * cell:0.##}m) · 权重 {weight.floatValue:0.##}" +
                         (enabled.boolValue ? "" : " · 已停用"), EditorStyles.miniLabel);
                     if (!roles.Contains(role.intValue))
@@ -207,6 +384,29 @@ namespace PCGBike.Editor.Buildings
                 }
         }
 
+        private static bool DrawModuleHeader(SerializedProperty list, int index, SerializedProperty entry,
+            SerializedProperty prefab, SerializedProperty enabled)
+        {
+            using var row = new EditorGUILayout.HorizontalScope();
+            // Use separate rectangles so nested indent does not push the foldout into the toggle.
+            Rect header = EditorGUILayout.GetControlRect();
+            using (new EditorGUI.IndentLevelScope(-EditorGUI.indentLevel))
+            {
+                EditorGUI.PropertyField(new Rect(header.x, header.y, 18, header.height),
+                    enabled, new GUIContent(string.Empty, "参与生成"));
+                Rect foldout = new Rect(header.x + 40, header.y, Mathf.Max(0, header.width - 40), header.height);
+                entry.isExpanded = EditorGUI.Foldout(foldout, entry.isExpanded,
+                    prefab.objectReferenceValue != null ? prefab.objectReferenceValue.name : "未指定 Prefab", true);
+            }
+            using (new EditorGUI.DisabledScope(index == 0))
+                if (GUILayout.Button("↑", GUILayout.Width(24))) { list.MoveArrayElement(index, index - 1); return true; }
+            using (new EditorGUI.DisabledScope(index == list.arraySize - 1))
+                if (GUILayout.Button("↓", GUILayout.Width(24))) { list.MoveArrayElement(index, index + 1); return true; }
+            if (!GUILayout.Button("−", GUILayout.Width(24))) return false;
+            list.DeleteArrayElementAtIndex(index);
+            return true;
+        }
+
         private static void Popup(SerializedProperty property, string label, int[] values, Func<int, string> name)
         {
             // 未知旧值保留为可见项；只在明确交互后写入，避免 Repaint 隐式迁移。
@@ -234,17 +434,71 @@ namespace PCGBike.Editor.Buildings
                 EditorGUILayout.HelpBox("已有立面范围与用途不匹配。配置审计可列出可修复项。", MessageType.Warning);
         }
 
-        private static void PingFirstMissing(StreetBuildingStyleConfig style)
+        private void LocateFirstMissing(StreetBuildingStyleConfig style)
         {
-            var missing = style.EnumerateLayerModules().Where(item => item.Module == null || item.Module.Prefab == null).ToArray();
-            if (missing.Length == 0) Debug.Log("StyleConfig 没有缺失 Prefab。", style);
-            else Debug.LogWarning($"StyleConfig 缺失 Prefab：{missing[0].Floor}/{missing[0].Group}，共 {missing.Length} 项。", style);
+            _missingFocusPath = null;
+            var ground = serializedObject.FindProperty("_ground");
+            var arcade = ground.FindPropertyRelative("_arcade");
+            var arcadeList = arcade.FindPropertyRelative("_modules");
+            var candidates = StreetBuildingStyleValidator.InspectArcadeModules(style);
+            var missingEntry = candidates.FirstOrDefault(candidate => candidate.Module?.Enabled == true &&
+                candidate.Module.Prefab == null);
+            if (missingEntry != null && !style.NeedsArcadeMigration)
+            {
+                Focus(ground, arcade, arcadeList.GetArrayElementAtIndex(missingEntry.Index));
+                return;
+            }
+            foreach (var slot in StreetBuildingStyleValidator.ArcadeSlots)
+            {
+                if (string.IsNullOrEmpty(StreetBuildingStyleValidator.ArcadeCoverageIssue(slot, candidates))) continue;
+                var affected = candidates.FirstOrDefault(candidate => candidate.Module?.Role == slot.Role);
+                if (affected != null && !style.NeedsArcadeMigration)
+                    Focus(ground, arcade, arcadeList.GetArrayElementAtIndex(affected.Index));
+                else
+                {
+                    Focus(ground, arcade, arcade);
+                    if (!style.NeedsArcadeMigration) _missingFocusPath = MissingArcadeRolePath(arcadeList, slot.Role);
+                }
+                return;
+            }
+            foreach (var (property, _) in Groups)
+            {
+                var layer = serializedObject.FindProperty(property);
+                foreach (string listName in StreetBuildingModuleAuthoring.Lists)
+                {
+                    if (property != "_roof" && listName == "_sideRear") continue;
+                    var list = layer.FindPropertyRelative(listName);
+                    for (int i = 0; i < list.arraySize; i++)
+                    {
+                        var entry = list.GetArrayElementAtIndex(i);
+                        if (!entry.FindPropertyRelative("_enabled").boolValue ||
+                            entry.FindPropertyRelative("_prefab").objectReferenceValue != null) continue;
+                        Focus(layer, list, entry);
+                        return;
+                    }
+                }
+            }
+            Debug.Log("StyleConfig 没有缺失 Prefab。", style);
+        }
+
+        private void Focus(SerializedProperty layer, SerializedProperty list, SerializedProperty entry)
+        {
+            layer.isExpanded = true;
+            list.isExpanded = true;
+            entry.isExpanded = true;
+            _missingFocusPath = entry.propertyPath;
+            _scrollToMissing = true;
+            Repaint();
         }
 
         private static void LogValidation(StreetBuildingStyleConfig style)
         {
             StreetBuildingStyleValidationReport report = StreetBuildingStyleValidator.Validate(style);
-            if (report.IsValid) Debug.Log(report, style); else Debug.LogError(report, style);
+            string missing = StreetBuildingStyleValidator.MissingArcadePrefabMessage(style);
+            string text = report + (string.IsNullOrEmpty(missing) ? "" : "\n" + missing);
+            if (!report.IsValid) Debug.LogError(text, style);
+            else if (!string.IsNullOrEmpty(missing)) Debug.LogWarning(text, style);
+            else Debug.Log(text, style);
         }
 
         private static void CompilePreview(StreetBuildingStyleConfig style)
@@ -252,9 +506,14 @@ namespace PCGBike.Editor.Buildings
             try
             {
                 StreetBuildingCompiledStyle result = StreetBuildingStyleCompiler.Compile(style);
-                Debug.Log($"Style payload compile PASS: {result.ModuleCount} modules / SHA-256 {result.Sha256}\n{result.Payload}", style);
+                var arcade = StreetBuildingStyleValidator.InspectArcadeModules(style).Select(candidate =>
+                    candidate.Module == null ? $"[{candidate.Index + 1}] 记录缺失" :
+                    $"[{candidate.Index + 1}] {ArcadeRoleName((int)candidate.Module.Role)} · 权重 {candidate.Module.Weight:0.###} · " +
+                    $"{(candidate.IsUsable ? candidate.Path : candidate.Module.Enabled ? "未通过校验" : "已停用")}");
+                Debug.Log($"风格编译通过 · {result.ModuleCount} 个模块 · SHA-256 {result.Sha256}\n" +
+                    string.Join("\n", arcade) + "\n" + result.Payload, style);
             }
-            catch (Exception exception) { Debug.LogError("Style payload compile failed.\n" + exception, style); }
+            catch (Exception exception) { Debug.LogError("风格编译失败。\n" + exception, style); }
         }
     }
 }

@@ -28,7 +28,6 @@ namespace PCGBike.Editor.Buildings
         private static readonly Dictionary<HEU_HoudiniAsset, (int Min, int Max)> ObservedDoors = new();
         private static readonly Dictionary<HEU_HoudiniAsset, Dictionary<string, int>> RebuildInts = new();
         private static int suppress;
-        internal static void ArmGeneration(HEU_HoudiniAsset asset) => ArmedGeneration[asset] = StreetBuildingRandom.Group.All;
         internal static void ArmRandomGroup(HEU_HoudiniAsset asset, StreetBuildingRandom.Group group) => ArmedGeneration[asset] = group;
         internal static void DisarmGeneration(HEU_HoudiniAsset asset) => ArmedGeneration.Remove(asset);
         public static IDisposable Suppress() { suppress++; return new Scope(); }
@@ -66,7 +65,7 @@ namespace PCGBike.Editor.Buildings
             ObservedDoors[asset] = DoorValues(asset);
             EditorApplication.delayCall += () =>
             {
-                if (asset == null || asset.GetComponentInParent<StreetBuildingAuthoring>()?.ResolveStyle() == null) return;
+                if (asset == null || asset.GetComponentInParent<StreetBuildingAuthoring>(true)?.ResolveStyle() == null) return;
                 Attach();
                 asset.RequestCook(true, false, true, true);
             };
@@ -94,7 +93,7 @@ namespace PCGBike.Editor.Buildings
             if (data.AssetType != HEU_AssetEventType.COOK) return;
             var asset=data.Asset;
             bool explicitGeneration = ArmedGeneration.Remove(asset, out var randomGroup);
-            var author=asset.GetComponentInParent<StreetBuildingAuthoring>();
+            var author=asset.GetComponentInParent<StreetBuildingAuthoring>(true);
             if (author?.ResolveStyle() == null) return;
             // An old loaded definition must be rebuilt before the new bridge can migrate it.
             if (!StreetBuildingInstanceParameters.Exists(asset,"ground_quantity_mode")) return;
@@ -165,7 +164,7 @@ namespace PCGBike.Editor.Buildings
             {
                 // 保存重开后 AssetID 尚未恢复，PreCook 不能读写原生参数。
                 // HEU 会在本次 Cook 内恢复节点；只保护其成功输出，不伪造项目验收结果。
-                if (data.CookSuccess && data.Asset.GetComponentInParent<StreetBuildingAuthoring>()?.ResolveStyle() != null)
+                if (data.CookSuccess && data.Asset.GetComponentInParent<StreetBuildingAuthoring>(true)?.ResolveStyle() != null)
                     StreetBuildingStyleApplier.PreserveGeneratedPrefabState(data.Asset);
                 return;
             }
@@ -250,7 +249,7 @@ namespace PCGBike.Editor.Buildings
             float ratio = 0;
             string fallback = string.Empty, upperWindows = string.Empty, shopReport = string.Empty, attachments = string.Empty, randomContext = string.Empty;
             bool hasUse = false, hasRatio = false;
-            string referenceAttachments = null, style3Attachments = null;
+            string referenceAttachments = null, style3Attachments = null, arcade = null;
             int? outputLayoutSeed = null, sampledDoorRequest = null;
             foreach (var geo in core.GeoNodes)
             foreach (var part in geo.GetParts())
@@ -263,6 +262,10 @@ namespace PCGBike.Editor.Buildings
                     style3Attachments = style3;
                 if (ReadDetailString(session, geo.GeoID, part.PartID, "random_context", out string context) && !string.IsNullOrEmpty(context))
                     randomContext = context;
+                if (geo.GeoName == "OUT_BUILDING_METADATA" &&
+                    ReadDetailString(session, geo.GeoID, part.PartID, StreetBuildingPanelState.ArcadeReportAttribute, out string report)
+                    && !string.IsNullOrWhiteSpace(report))
+                    arcade = report;
                 if (ReadDetailInt(session, geo.GeoID, part.PartID, "effective_ground_use", out int u))
                 { use = u; hasUse = true; }
                 if (ReadDetailInt(session, geo.GeoID, part.PartID, "commercial_door_count", out int d))
@@ -294,6 +297,7 @@ namespace PCGBike.Editor.Buildings
                 : $"实际首层：住宅；入户门 {(entranceCell >= 0 ? 1 : 0)}";
             summary += "；布局种子 " + seed;
             if (!string.IsNullOrEmpty(randomContext)) summary += "\n随机方案：" + randomContext;
+            if (!string.IsNullOrEmpty(arcade)) summary += "\n骑楼：\n" + arcade;
             if (StreetBuildingRandom.Enabled(asset) && StreetBuildingInstanceParameters.Int(asset, "random_feasible") == 0
                 && use == 2 && sampledDoorRequest.HasValue && sampledDoorRequest.Value > commercialDoors)
                 summary += $"\n商业门抽样请求 {sampledDoorRequest.Value} 个；实际 {commercialDoors} 个；原因：兼容物理立面与完整铺排容量不足。";

@@ -32,6 +32,7 @@ namespace PCGBike.Editor.Buildings
     public static class StreetBuildingPanelState
     {
         internal const string RuleRevision = "active_fields_v2";
+        internal const string ArcadeReportAttribute = "ground_arcade_report";
         internal sealed class State
         {
             public StreetBuildingPanelResult Result;
@@ -58,7 +59,7 @@ namespace PCGBike.Editor.Buildings
             // 捕获小于轮询间隔的编辑；无需等待／查询正在 Cook 的 HAPI。
             foreach (var parameters in modifications.Select(m => m.currentValue.target).OfType<HEU_Parameters>().Distinct())
             {
-                var owner = parameters.ParentAsset?.GetComponentInParent<StreetBuildingAuthoring>();
+                var owner = parameters.ParentAsset?.GetComponentInParent<StreetBuildingAuthoring>(true);
                 if (owner == null || !States.TryGetValue(owner, out var state) || !state.Cooking || state.Submitted == null) continue;
                 RecordDuringCook(state, CachedInputs(parameters));
             }
@@ -174,6 +175,8 @@ namespace PCGBike.Editor.Buildings
             "building_width", "building_depth", "massing_shape", "l_notch_width_cells", "l_notch_depth_cells",
             "l_notch_units", "l_notch_width", "l_notch_depth", "l_notch_side", "floor_count", "rear_facade_mode",
             "ground_floor_use", "residential_door_enabled", "ground_quantity_mode", "entrance_count_min", "entrance_count_max",
+            StreetBuildingGenerationPolicy.ArcadeModeParameter, StreetBuildingGenerationPolicy.ArcadeDepthParameter,
+            StreetBuildingGenerationPolicy.ArcadeFrontageParameter,
             "shopfront_control", "shopfront_quantity_mode", "shopfront_count", "shopfront_count_min", "shopfront_count_max",
             "shopfront_ratio", "shopfront_face_0", "shopfront_face_1", "shopfront_face_2", "shopfront_face_3", "ground_rhythm",
             "facade_layout_mode", "window_count_min", "window_count_max", "facade_rhythm", "roof_enabled", "parapet_enabled",
@@ -374,6 +377,9 @@ namespace PCGBike.Editor.Buildings
                 if (!mapping.StartsWith("v1\n", StringComparison.Ordinal)) throw new InvalidOperationException("墙段 metadata 不可读；请 Rebuild 新 definition。");
                 var segments = StreetBuildingFacadeDiagram.Parse(mapping);
                 if (segments.Count == 0) throw new InvalidOperationException("墙段 metadata 为空");
+                if (StreetBuildingInstanceParameters.Int(asset, StreetBuildingGenerationPolicy.ArcadeModeParameter) == 1
+                    && string.IsNullOrWhiteSpace(DetailString(session, geo.GeoID, part.PartID, ArcadeReportAttribute)))
+                    throw new InvalidOperationException("缺少骑楼生成结果与冲突诊断，请重建当前实例后生成。");
                 string reference = DetailString(session, geo.GeoID, part.PartID, "reference_attachment_diagnostics");
                 bool referenceMode = StreetBuildingInstanceParameters.Int(asset, "roof_props_layout_mode") != 0
                     || StreetBuildingInstanceParameters.Int(asset, "fire_escape_layout_mode") != 0

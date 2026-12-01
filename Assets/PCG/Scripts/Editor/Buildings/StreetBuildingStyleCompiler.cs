@@ -38,11 +38,146 @@ namespace PCGBike.Editor.Buildings
         public int ModuleCount { get; }
     }
 
+    internal readonly struct StreetBuildingArcadeSlot
+    {
+        public StreetBuildingArcadeRole Role { get; }
+        public string Label { get; }
+        public string Kind { get; }
+        public Vector3 MaxSize { get; }
+        public string Placement { get; }
+
+        public StreetBuildingArcadeSlot(StreetBuildingArcadeRole role, string label, string kind,
+            Vector3 maxSize, string placement)
+        {
+            Role = role;
+            Label = label;
+            Kind = kind;
+            MaxSize = maxSize;
+            Placement = placement;
+        }
+    }
+
+    internal sealed class StreetBuildingArcadeCandidate
+    {
+        public StreetBuildingArcadeCandidate(int index, StreetBuildingArcadeModule module, string path,
+            Bounds bounds, StreetBuildingStyleValidationReport report)
+        {
+            Index = index;
+            Module = module;
+            Path = path;
+            Bounds = bounds;
+            Report = report;
+        }
+
+        public int Index { get; }
+        public StreetBuildingArcadeModule Module { get; }
+        public string Path { get; }
+        public Bounds Bounds { get; }
+        public StreetBuildingStyleValidationReport Report { get; }
+        public bool IsUsable => Module != null && Module.Enabled && Report.IsValid;
+    }
+
     public static class StreetBuildingStyleValidator
     {
-        // 编辑期预览允许角色缺失；正式 Bake 显式要求完整性。
-        public static StreetBuildingStyleValidationReport Validate(StreetBuildingStyleConfig style, bool requireComplete = false)
+        internal static IReadOnlyList<StreetBuildingArcadeSlot> ArcadeSlots { get; } = new StreetBuildingArcadeSlot[]
         {
+            new(StreetBuildingArcadeRole.Column, "廊柱", "column", new Vector3(.54f, 0, .54f),
+                "每个柱位一件。柱脚落地，Y 轴按首层净高适配，保留柱身截面。"),
+            new(StreetBuildingArcadeRole.Beam, "廊梁", "beam", new Vector3(0, .24f, .30f),
+                "每跨一件。局部 X 沿街，按实际跨宽适配，保留梁截面。"),
+            new(StreetBuildingArcadeRole.Soffit, "廊顶底板", "soffitPrefab", new Vector3(0, .14f, 0),
+                "每跨一件。局部 X 沿街，Z 沿进深，按实际跨宽与廊深适配，保留厚度。"),
+            new(StreetBuildingArcadeRole.Paving, "廊下铺地", "pavingPrefab", new Vector3(0, .12f, 0),
+                "每跨一件。局部 X 沿街，Z 沿进深，顶面齐地，按实际跨宽与廊深适配。"),
+        };
+
+        public static string[] GetMissingArcadePrefabs(StreetBuildingStyleConfig style)
+        {
+            var usable = GetUsableArcadeRoles(style);
+            return ArcadeSlots.Where(slot => !usable.Contains(slot.Role)).Select(slot => slot.Label).ToArray();
+        }
+
+        internal static StreetBuildingArcadeRole[] GetUsableArcadeRoles(StreetBuildingStyleConfig style) =>
+            InspectArcadeModules(style).Where(candidate => candidate.IsUsable)
+                .Select(candidate => candidate.Module.Role).Distinct().ToArray();
+
+        internal static string MissingArcadePrefabMessage(StreetBuildingStyleConfig style) =>
+            MissingArcadePrefabMessage(InspectArcadeModules(style));
+
+        internal static string MissingArcadePrefabMessage(IReadOnlyList<StreetBuildingArcadeCandidate> candidates) =>
+            string.Join("\n", ArcadeSlots.Select(slot => ArcadeCoverageIssue(slot, candidates))
+                .Where(message => !string.IsNullOrEmpty(message)));
+
+        internal static string ArcadeCoverageIssue(StreetBuildingArcadeSlot slot,
+            IReadOnlyList<StreetBuildingArcadeCandidate> candidates)
+        {
+            var entries = candidates.Where(candidate => candidate.Module?.Role == slot.Role).ToArray();
+            if (entries.Any(candidate => candidate.IsUsable)) return string.Empty;
+            if (entries.Length > 0 && entries.All(candidate => !candidate.Module.Enabled))
+                return slot.Label + "的素材已全部停用。";
+            if (entries.Any(candidate => candidate.Module.Enabled && candidate.Module.Prefab != null))
+                return slot.Label + "没有通过配置校验的候选素材。";
+            return "缺少" + slot.Label + " Prefab";
+        }
+
+        internal static IReadOnlyList<StreetBuildingArcadeCandidate> InspectArcadeModules(
+            StreetBuildingStyleConfig style, bool production = false)
+        {
+            if (style == null) return Array.Empty<StreetBuildingArcadeCandidate>();
+            var modules = style.Arcade.Modules;
+            var candidates = new List<StreetBuildingArcadeCandidate>(modules.Count);
+            for (int index = 0; index < modules.Count; index++)
+            {
+                var module = modules[index];
+                var report = new StreetBuildingStyleValidationReport();
+                Bounds bounds = default;
+                string path = string.Empty;
+                if (module == null)
+                    report.Error("骑楼模块记录缺失。");
+                else if (module.Enabled)
+                {
+                    if (!Enum.IsDefined(typeof(StreetBuildingArcadeRole), module.Role))
+                        report.Error("请选择有效的模块用途。");
+                    else
+                    {
+                        var slot = ArcadeSlots[(int)module.Role];
+                        if (module.Prefab == null)
+                            report.Error("缺少" + slot.Label + " Prefab");
+                        else
+                        {
+                            path = AssetDatabase.GetAssetPath(module.Prefab);
+                            ValidateArcadePrefab(report, module.Prefab, path, module.Prefab.name,
+                                slot.MaxSize, production, out bounds);
+                        }
+                        if (!float.IsFinite(module.Weight) || module.Weight < .001f)
+                            report.Error("随机选中权重须为有限数值且至少为 0.001。");
+                        if (!ValidArcadeRange(module.FitRange))
+                            report.Error("净高或跨宽的适配范围无效。");
+                        if (!ValidArcadeRange(module.DepthRange))
+                            report.Error("廊深适配范围无效。");
+                    }
+                }
+                candidates.Add(new StreetBuildingArcadeCandidate(index, module, path, bounds, report));
+            }
+            foreach (var duplicates in candidates.Where(candidate => candidate.IsUsable)
+                         .GroupBy(candidate => (candidate.Module.Role, candidate.Path)).Where(group => group.Count() > 1))
+                foreach (var candidate in duplicates)
+                    candidate.Report.Error("同一用途重复引用了该 Prefab。请保留一条记录。");
+            return candidates;
+        }
+
+        private static bool ValidArcadeRange(Vector2 range) =>
+            float.IsFinite(range.x) && float.IsFinite(range.y) && range.x >= 0f && range.y >= 0f &&
+            (range.y == 0f || range.x <= range.y);
+
+        // 各角色可单独配置。正式 Bake 会额外校验已配置构件的素材规格。
+        public static StreetBuildingStyleValidationReport Validate(StreetBuildingStyleConfig style, bool requireComplete = false) =>
+            Validate(style, requireComplete, out _);
+
+        internal static StreetBuildingStyleValidationReport Validate(StreetBuildingStyleConfig style, bool requireComplete,
+            out IReadOnlyList<StreetBuildingArcadeCandidate> arcadeCandidates)
+        {
+            arcadeCandidates = Array.Empty<StreetBuildingArcadeCandidate>();
             var report = new StreetBuildingStyleValidationReport();
             if (style == null) { report.Error("StyleConfig is null."); return report; }
             if (style.NeedsLayerMigration) { report.Error("StyleConfig requires layer migration."); return report; }
@@ -83,6 +218,15 @@ namespace PCGBike.Editor.Buildings
                 ValidatePrefab(report, style, module, key, requireComplete);
                 roleCounts[module.ModuleRole] = roleCounts.TryGetValue(module.ModuleRole, out int count) ? count + 1 : 1;
             }
+
+            arcadeCandidates = InspectArcadeModules(style, requireComplete);
+            foreach (var candidate in arcadeCandidates)
+                foreach (string issue in candidate.Report.Errors)
+                {
+                    string message = $"{style.name} / 首层 / 骑楼构件 [{candidate.Index + 1}] {issue}";
+                    if (requireComplete && candidate.Module?.Prefab != null) report.Error(message);
+                    else report.Warning(message);
+                }
 
             StreetBuildingModuleRole[] required =
             {
@@ -328,6 +472,55 @@ namespace PCGBike.Editor.Buildings
             };
         }
 
+        private static void ValidateArcadePrefab(StreetBuildingStyleValidationReport report,
+            GameObject prefab, string path, string label, Vector3 maxSize, bool production, out Bounds bounds)
+        {
+            bounds = default;
+            if (!PrefabUtility.IsPartOfPrefabAsset(prefab) || !IsArcadeAssetPath(path) ||
+                AssetDatabase.LoadMainAssetAtPath(path) != prefab)
+                report.Error(label + "必须引用项目内 Prefab 或 Model Prefab 的根资产。");
+            var root = prefab.transform;
+            if (root.localPosition.sqrMagnitude > 1e-8f || Quaternion.Angle(root.localRotation, Quaternion.identity) > .001f ||
+                (root.localScale - Vector3.one).sqrMagnitude > 1e-8f)
+                report.Error(label + "的根节点必须使用零位置、零旋转和单位缩放。");
+            if (prefab.GetComponentsInChildren<Component>(true).Any(component =>
+                component is not (Transform or MeshRenderer or MeshFilter)))
+                report.Error(label + "只接受静态网格；碰撞随骑楼布局生成。");
+            if (!TryGetLocalBounds(prefab, out bounds) || !FiniteVector(bounds.min) || !FiniteVector(bounds.size) ||
+                bounds.size.x < .001f || bounds.size.y < .001f || bounds.size.z < .001f)
+                report.Error(label + "必须包含三轴尺寸有效的可见网格。");
+            else if ((maxSize.x > 0 && bounds.size.x > maxSize.x + .0001f) ||
+                     (maxSize.y > 0 && bounds.size.y > maxSize.y + .0001f) ||
+                     (maxSize.z > 0 && bounds.size.z > maxSize.z + .0001f))
+            {
+                string Limit(float value) => value > 0 ? value.ToString("0.###", CultureInfo.InvariantCulture) : "不限";
+                report.Error(label + $"模型截面超出安装范围。实测 X/Y/Z {bounds.size:F3} 米。"
+                    + $"允许上限 X/Y/Z 为 {Limit(maxSize.x)} / {Limit(maxSize.y)} / {Limit(maxSize.z)} 米。");
+            }
+            var renderers = prefab.GetComponentsInChildren<MeshRenderer>(true);
+            if (renderers.Length == 0 || renderers.Any(renderer => renderer.sharedMaterials.Length == 0 ||
+                renderer.sharedMaterials.Any(material => material == null)))
+                report.Error(label + "必须包含已绑定材质的 MeshRenderer。");
+            foreach (var material in renderers.SelectMany(renderer => renderer.sharedMaterials).Where(m => m != null).Distinct())
+                ValidateArcadeMaterial(report, material, label, production);
+        }
+
+        private static bool FiniteVector(Vector3 value) =>
+            float.IsFinite(value.x) && float.IsFinite(value.y) && float.IsFinite(value.z);
+
+        private static void ValidateArcadeMaterial(StreetBuildingStyleValidationReport report, Material material, string label, bool production)
+        {
+            if (material == null) return;
+            if (!IsArcadeAssetPath(AssetDatabase.GetAssetPath(material)) || material.shader == null ||
+                material.GetTag("RenderPipeline", false) != "UniversalPipeline" || material.renderQueue > (int)RenderQueue.AlphaTest)
+                report.Error(label + "需要项目内可复用的不透明 URP 材质。");
+            if (production && !material.enableInstancing)
+                report.Error(label + "的 Prefab 材质需要启用 GPU Instancing。");
+        }
+
+        private static bool IsArcadeAssetPath(string path) => !string.IsNullOrEmpty(path) &&
+            path.StartsWith("Assets/", StringComparison.Ordinal) && path.IndexOfAny(new[] { '|', '\r', '\n' }) < 0;
+
         private static void ValidatePrefab(StreetBuildingStyleValidationReport report,
             StreetBuildingStyleConfig style, StreetBuildingModuleDefinition module, string key, bool production)
         {
@@ -380,7 +573,8 @@ namespace PCGBike.Editor.Buildings
     {
         public static StreetBuildingCompiledStyle Compile(StreetBuildingStyleConfig style)
         {
-            StreetBuildingStyleValidationReport report = StreetBuildingStyleValidator.Validate(style);
+            StreetBuildingStyleValidationReport report = StreetBuildingStyleValidator.Validate(
+                style, false, out var arcadeCandidates);
             if (!report.IsValid) throw new InvalidOperationException(report.ToString());
             string F(float value) => value.ToString("R", CultureInfo.InvariantCulture);
             var lines = new List<string>
@@ -443,11 +637,33 @@ namespace PCGBike.Editor.Buildings
             lines.AddRange(rows.OrderBy(value => value, StringComparer.Ordinal));
             lines.AddRange(metadata.Values);
             if (style.HalfBayParapetCorners) lines.Add("R|1|half_bay_parapet");
+            int arcadeCount = 0;
+            foreach (var slot in StreetBuildingStyleValidator.ArcadeSlots)
+            {
+                var candidates = arcadeCandidates.Where(candidate => candidate.IsUsable && candidate.Module.Role == slot.Role)
+                    .OrderBy(candidate => candidate.Path, StringComparer.Ordinal).ToArray();
+                foreach (var candidate in candidates)
+                {
+                    var module = candidate.Module;
+                    Bounds bounds = candidate.Bounds;
+                    Vector2 fit = module.FitRange;
+                    Vector2 depth = module.DepthRange;
+                    // Retain byte-identical catalogs for migrated singleton roles.
+                    bool legacy = candidates.Length == 1 && module.Weight == 1f && fit.Equals(Vector2.zero) &&
+                        depth.Equals(Vector2.zero);
+                    string row = string.Join("|", "AR", legacy ? "1" : "2", slot.Kind, candidate.Path.Replace('\\', '/'),
+                        F(bounds.min.x), F(bounds.min.y), F(bounds.min.z), F(bounds.size.x), F(bounds.size.y), F(bounds.size.z));
+                    if (!legacy)
+                        row += "|" + string.Join("|", F(module.Weight), F(fit.x), F(fit.y), F(depth.x), F(depth.y));
+                    lines.Add(row);
+                    arcadeCount++;
+                }
+            }
             string payload = string.Join("\n", lines);
             using SHA256 sha = SHA256.Create();
             string digest = string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(payload))
                 .Select(value => value.ToString("x2", CultureInfo.InvariantCulture)));
-            return new StreetBuildingCompiledStyle(payload, digest, rows.Count);
+            return new StreetBuildingCompiledStyle(payload, digest, rows.Count + arcadeCount);
         }
 
     }

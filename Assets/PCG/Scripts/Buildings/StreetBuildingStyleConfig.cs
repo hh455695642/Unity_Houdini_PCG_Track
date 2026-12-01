@@ -46,10 +46,100 @@ namespace PCGBike.Buildings
         Attachments,
     }
 
+    public enum StreetBuildingArcadeRole
+    {
+        Column,
+        Beam,
+        Soffit,
+        Paving,
+    }
+
+    [Serializable]
+    public sealed class StreetBuildingArcadeModule
+    {
+        [SerializeField] private GameObject _prefab;
+        [SerializeField] private StreetBuildingArcadeRole _role;
+        [SerializeField] private bool _enabled = true;
+        [SerializeField, Min(.001f)] private float _weight = 1f;
+        // Column uses its installed height. The other roles use their installed span.
+        // A zero maximum leaves that dimension unrestricted.
+        [SerializeField] private Vector2 _fitRange;
+        [SerializeField] private Vector2 _depthRange;
+
+        public GameObject Prefab => _prefab;
+        public StreetBuildingArcadeRole Role => _role;
+        public bool Enabled => _enabled;
+        public float Weight => _weight;
+        public Vector2 FitRange => _fitRange;
+        public Vector2 DepthRange => _role is StreetBuildingArcadeRole.Soffit or StreetBuildingArcadeRole.Paving
+            ? _depthRange : Vector2.zero;
+
+        internal StreetBuildingArcadeModule(StreetBuildingArcadeRole role, GameObject prefab)
+        {
+            _role = role;
+            _prefab = prefab;
+        }
+    }
+
+    [Serializable]
+    public sealed class StreetBuildingArcadeConfig
+    {
+        [SerializeField] private List<StreetBuildingArcadeModule> _modules = new();
+        [SerializeField, HideInInspector] private bool _listMigrated;
+        [SerializeField, HideInInspector] private GameObject _column;
+        [SerializeField, HideInInspector] private GameObject _beam;
+        [SerializeField, HideInInspector] private GameObject _soffit;
+        [SerializeField, HideInInspector] private GameObject _paving;
+
+        public StreetBuildingArcadeConfig() { }
+
+        internal StreetBuildingArcadeConfig(GameObject column, GameObject beam, GameObject soffit, GameObject paving)
+        {
+            _column = column;
+            _beam = beam;
+            _soffit = soffit;
+            _paving = paving;
+        }
+
+        private bool HasLegacyPrefabs => _column != null || _beam != null || _soffit != null || _paving != null;
+        internal bool HasUnmigratedLegacyPrefabs => !_listMigrated && HasLegacyPrefabs;
+        internal bool HasAuthoredData => _listMigrated || _modules.Count > 0 || HasLegacyPrefabs;
+        public IReadOnlyList<StreetBuildingArcadeModule> Modules =>
+            _listMigrated || _modules.Count > 0 || !HasLegacyPrefabs ? _modules : ReadLegacyModules();
+
+        private List<StreetBuildingArcadeModule> ReadLegacyModules()
+        {
+            var modules = new List<StreetBuildingArcadeModule>(4);
+            if (_column != null) modules.Add(new StreetBuildingArcadeModule(StreetBuildingArcadeRole.Column, _column));
+            if (_beam != null) modules.Add(new StreetBuildingArcadeModule(StreetBuildingArcadeRole.Beam, _beam));
+            if (_soffit != null) modules.Add(new StreetBuildingArcadeModule(StreetBuildingArcadeRole.Soffit, _soffit));
+            if (_paving != null) modules.Add(new StreetBuildingArcadeModule(StreetBuildingArcadeRole.Paving, _paving));
+            return modules;
+        }
+
+        // Compatibility accessor for callers inspecting single-candidate styles.
+        // Building generation uses the full catalog and chooses after layout.
+        public GameObject GetPrefab(StreetBuildingArcadeRole role)
+        {
+            foreach (var module in Modules)
+                if (module != null && module.Enabled && module.Role == role && module.Prefab != null)
+                    return module.Prefab;
+            return null;
+        }
+
+#if UNITY_EDITOR
+        internal void MigrateModules()
+        {
+            if (!_listMigrated && _modules.Count == 0 && HasLegacyPrefabs) _modules = ReadLegacyModules();
+            _listMigrated = true;
+            _column = _beam = _soffit = _paving = null;
+        }
+#endif
+    }
+
     /// <summary>
     /// 素材目录与尺寸规格；数量、用途、排列和开关只属于建筑实例。每个条目只引用一个 Prefab；复合几何在 Prefab 内完成。
     /// </summary>
-    [CreateAssetMenu(fileName = "SBStyle_New", menuName = "PCG/Street Building/Style Config")]
     public sealed class StreetBuildingStyleConfig : ScriptableObject
     {
         [SerializeField, Min(.01f)] private float _cellWidth = 2f;
@@ -57,9 +147,14 @@ namespace PCGBike.Buildings
         [SerializeField, HideInInspector] private float _groundFloorHeight = 4f;
         [SerializeField, HideInInspector] private float _typicalFloorHeight = 3f;
         [SerializeField, HideInInspector] private int _layerSchema;
-        [SerializeField] private StreetBuildingLayerConfig _ground = new(4f);
+        [SerializeField] private StreetBuildingGroundLayerConfig _ground = new(4f);
         [SerializeField] private StreetBuildingLayerConfig _upper = new(3f);
         [SerializeField] private StreetBuildingLayerConfig _roof = new(0f);
+        [SerializeField, HideInInspector] private bool _arcadeMigrated;
+        [SerializeField, HideInInspector] private GameObject _arcadeColumn;
+        [SerializeField, HideInInspector] private GameObject _arcadeBeam;
+        [SerializeField, HideInInspector] private GameObject _arcadeSoffitPrefab;
+        [SerializeField, HideInInspector] private GameObject _arcadePavingPrefab;
 
         [SerializeField, HideInInspector] private List<StreetBuildingModuleDefinition> _groundFacade = new();
         [SerializeField, HideInInspector] private List<StreetBuildingModuleDefinition> _upperFacade = new();
@@ -73,10 +168,20 @@ namespace PCGBike.Buildings
         public bool HalfBayParapetCorners => _halfBayParapetCorners;
         public float GroundFloorHeight => _layerSchema == 0 ? _groundFloorHeight : _ground.Height;
         public float TypicalFloorHeight => _layerSchema == 0 ? _typicalFloorHeight : _upper.Height;
-        public StreetBuildingLayerConfig Ground => _ground;
+        public StreetBuildingGroundLayerConfig Ground => _ground;
         public StreetBuildingLayerConfig Upper => _upper;
         public StreetBuildingLayerConfig Roof => _roof;
         public bool NeedsLayerMigration => _layerSchema == 0;
+        private bool HasLegacyArcadeReferences => !_arcadeMigrated &&
+            (_arcadeColumn != null || _arcadeBeam != null || _arcadeSoffitPrefab != null || _arcadePavingPrefab != null);
+        public bool NeedsArcadeMigration => _ground.Arcade.HasUnmigratedLegacyPrefabs || HasLegacyArcadeReferences;
+        public StreetBuildingArcadeConfig Arcade => HasLegacyArcadeReferences && !_ground.Arcade.HasAuthoredData
+            ? new StreetBuildingArcadeConfig(_arcadeColumn, _arcadeBeam, _arcadeSoffitPrefab, _arcadePavingPrefab)
+            : _ground.Arcade;
+        public GameObject ArcadeColumn => Arcade.GetPrefab(StreetBuildingArcadeRole.Column);
+        public GameObject ArcadeBeam => Arcade.GetPrefab(StreetBuildingArcadeRole.Beam);
+        public GameObject ArcadeSoffitPrefab => Arcade.GetPrefab(StreetBuildingArcadeRole.Soffit);
+        public GameObject ArcadePavingPrefab => Arcade.GetPrefab(StreetBuildingArcadeRole.Paving);
 
         public IEnumerable<(StreetBuildingModuleGroup Group, StreetBuildingModuleDefinition Module)> EnumerateModules()
         {
@@ -108,7 +213,7 @@ namespace PCGBike.Buildings
         public IEnumerable<(StreetBuildingFloorMask Floor, StreetBuildingModuleGroup Group,
             StreetBuildingModuleDefinition Module)> EnumerateLayerModules()
         {
-            foreach (var pair in new[] { (StreetBuildingFloorMask.Ground, _ground),
+            foreach (var pair in new[] { (StreetBuildingFloorMask.Ground, (StreetBuildingLayerConfig)_ground),
                          (StreetBuildingFloorMask.Upper, _upper), (StreetBuildingFloorMask.Roof, _roof) })
                 foreach (var item in pair.Item2.Enumerate(pair.Item1))
                     yield return (pair.Item1, item.Group, item.Module);
@@ -121,12 +226,28 @@ namespace PCGBike.Buildings
         public bool MigrateGroundWalls() => _ground.MigrateWalls(StreetBuildingModuleRole.GroundWall);
         public bool MigrateUpperWalls() => _upper.MigrateWalls(StreetBuildingModuleRole.MiddleBlank);
 
+        public bool MigrateArcade()
+        {
+            if (!NeedsArcadeMigration) return false;
+            // A configured ground kit owns the complete list, including absent or disabled roles.
+            StreetBuildingArcadeConfig arcade = Arcade;
+            arcade.MigrateModules();
+            _ground.SetArcade(arcade);
+            _arcadeColumn = null;
+            _arcadeBeam = null;
+            _arcadeSoffitPrefab = null;
+            _arcadePavingPrefab = null;
+            _arcadeMigrated = true;
+            return true;
+        }
+
         // Editor-only incremental migration. Build all destination lists before
         // replacing the live data; never duplicate Prefab assets or their GUIDs.
         public bool MigrateLayers()
         {
             if (_layerSchema > 0) return false;
-            var ground = new StreetBuildingLayerConfig(_groundFloorHeight);
+            var ground = new StreetBuildingGroundLayerConfig(_groundFloorHeight);
+            ground.SetArcade(_ground.Arcade);
             var upper = new StreetBuildingLayerConfig(_typicalFloorHeight);
             var roof = new StreetBuildingLayerConfig(0f);
             foreach (var item in EnumerateModules())
@@ -135,7 +256,7 @@ namespace PCGBike.Buildings
                 if (m == null || m.Prefab == null || !Enum.IsDefined(typeof(StreetBuildingModuleRole), m.ModuleRole)
                     || m.AllowedFloors == StreetBuildingFloorMask.None || (m.AllowedFloors & ~StreetBuildingFloorMask.All) != 0)
                     throw new InvalidOperationException($"{name}/{item.Group}: invalid legacy module; migration stopped.");
-                foreach (var pair in new[] { (StreetBuildingFloorMask.Ground, ground),
+                foreach (var pair in new[] { (StreetBuildingFloorMask.Ground, (StreetBuildingLayerConfig)ground),
                              (StreetBuildingFloorMask.Upper, upper), (StreetBuildingFloorMask.Roof, roof) })
                     if ((m.AllowedFloors & pair.Item1) != 0)
                         pair.Item2.Add(item.Group, m.CopyForFloor(pair.Item1));
@@ -173,7 +294,20 @@ namespace PCGBike.Buildings
     }
 
     [Serializable]
-    public sealed class StreetBuildingLayerConfig
+    public sealed class StreetBuildingGroundLayerConfig : StreetBuildingLayerConfig
+    {
+        [SerializeField] private StreetBuildingArcadeConfig _arcade = new();
+
+        public StreetBuildingGroundLayerConfig(float height) : base(height) { }
+        public StreetBuildingArcadeConfig Arcade => _arcade;
+
+#if UNITY_EDITOR
+        internal void SetArcade(StreetBuildingArcadeConfig arcade) => _arcade = arcade;
+#endif
+    }
+
+    [Serializable]
+    public class StreetBuildingLayerConfig
     {
         [SerializeField, Min(0)] private float _height;
         [SerializeField] private List<StreetBuildingModuleDefinition> _facade = new();

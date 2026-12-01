@@ -16,7 +16,7 @@ namespace PCGBike.Editor.Buildings
         static StreetBuildingParameterTransaction() => Undo.undoRedoPerformed += SyncUndo;
         internal static void Run(HEU_HoudiniAsset asset, string label, Action mutation, bool structural = false)
         {
-            var owner = asset?.GetComponentInParent<StreetBuildingAuthoring>();
+            var owner = asset?.GetComponentInParent<StreetBuildingAuthoring>(true);
             var session = asset?.GetAssetSession(false);
             if (owner == null || asset.AssetID < 0 || session?.IsSessionValid() != true)
                 throw new InvalidOperationException("实例未连接，参数尚未写入。");

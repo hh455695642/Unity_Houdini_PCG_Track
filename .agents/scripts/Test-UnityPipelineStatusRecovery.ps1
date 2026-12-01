@@ -30,6 +30,12 @@ $definitions = @($ast.FindAll({ param($node)
     $node.Name -eq 'Invoke-StreetBuildingPipelineTests'
 }, $true))
 if ($definitions.Count -ne 1) { throw 'Expected one production test function.' }
+$normalizer = @($ast.FindAll({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+    $node.Name -eq 'Convert-PcgUnityReply'
+}, $true))
+if ($normalizer.Count -ne 1) { throw 'Expected one production CLI normalizer.' }
+Invoke-Expression $normalizer[0].Extent.Text
 $source = $definitions[0].Extent.Text
 function Text-Sha([string]$Text) {
     $algorithm = [Security.Cryptography.SHA256]::Create()
@@ -61,6 +67,7 @@ $snapshotPath = Microsoft.PowerShell.Management\Join-Path $evidenceRoot 'mock-un
 
 function Resolve-PcgUnityCommand([string]$Name) {
     switch ($Name) {
+        'eval' { return 'script eval' }
         'list_open_scenes' { return 'scene list_open' }
         'list_tests' { return 'test list' }
         'run_tests' { return 'test run' }
@@ -117,14 +124,19 @@ function unity {
     $arguments = @($args | ForEach-Object { [string]$_ })
     $script:MockCalls += ,$arguments
     $global:LASTEXITCODE = 0
-    if ($arguments -contains 'eval') {
+    if ($arguments -contains 'script eval') {
+        if ($script:Scenario.RawCli) { return 'true' }
         return (@{success=$true;data=@{result=$true}} | ConvertTo-Json -Depth 10 -Compress)
     }
     if ($arguments -contains 'scene list_open') {
+        if ($script:Scenario.RawCli) { return '{"path":"","isDirty":false}' }
         return (@{success=$true;data=@{result=@{scenes=@()}}} | ConvertTo-Json -Depth 10 -Compress)
     }
     if ($arguments -contains 'test list') {
         $tests = @($script:ExpectedNames | ForEach-Object { @{FullName=$_;Assembly='PCGBike.StreetBuilding.Tests.Editor'} })
+        if ($script:Scenario.RawCli) {
+            return ($tests | ForEach-Object { $_ | ConvertTo-Json -Compress })
+        }
         if ($script:Scenario.DirectDiscoveryArray) {
             return (@{success=$true;data=@{result=$tests}} | ConvertTo-Json -Depth 10 -Compress)
         }
@@ -133,7 +145,9 @@ function unity {
     if ($arguments -contains 'test run') {
         $script:RunCalls++
         if (-not $script:Scenario.DeferXmlUntilSecondPoll -and
-            -not $script:Scenario.ContainsKey('WriteXmlOnTransportFailurePoll')) { Write-MockXml }
+            -not $script:Scenario.ContainsKey('WriteXmlOnTransportFailurePoll') -and
+            -not $script:Scenario.PreloadXmlAtLaunch) { Write-MockXml }
+        if ($script:Scenario.RawCli) { return }
         return (@{success=$true;data=@{result=@{status='running'}}} | ConvertTo-Json -Depth 10 -Compress)
     }
     if ($arguments -contains 'test status') {
@@ -143,20 +157,33 @@ function unity {
         if ($script:Scenario.ContainsKey('WriteXmlOnTransportFailurePoll') -and
             $script:PollCalls -eq $script:Scenario.WriteXmlOnTransportFailurePoll) { Write-MockXml }
         if ($script:PollCalls -le $script:Scenario.TransportFailures) {
+            if ($script:Scenario.EmptyStatusReply) { return }
             $global:LASTEXITCODE=1
             return (@{success=$false;errors=@('Mock read-only status transport unavailable')} | ConvertTo-Json -Depth 10 -Compress)
         }
         if ($script:Scenario.DeferXmlUntilSecondPoll -and $script:PollCalls -eq 2) { Write-MockXml }
+        if ($script:Scenario.RawRunning) { return '{"status":"running"}' }
+        if ($script:Scenario.RawCompleted) {
+            return (@{status='completed';summary=@{total=$script:ExpectedNames.Count;passed=$script:ExpectedNames.Count;failed=0;skipped=0;inconclusive=0}} | ConvertTo-Json -Depth 10 -Compress)
+        }
         return (@{success=$true;data=@{result=@{status=$script:Scenario.Status}}} | ConvertTo-Json -Depth 10 -Compress)
     }
     if ($arguments -contains 'test cancel') {
         $script:CancelCalls++
+        if ($script:Scenario.CancelAlreadyFinished) { return '{"status":"no_tests"}' }
+        if ($script:Scenario.RawCli) { return '{"status":"cancelled"}' }
         return (@{success=$true;data=@{result=@{status='cancelled'}}} | ConvertTo-Json -Depth 10 -Compress)
     }
     throw ('Unexpected external command intercepted: ' + ($arguments -join ' '))
 }
 
 $scenarios=@(
+    @{Name='cli_1_1_raw_ndjson_and_silent_launch';Xml='Fresh';Status='running';RawCli=$true;RawRunning=$true;TransportFailures=0;DeferXmlUntilSecondPoll=$true;ExpectPass=$true;MaxPolls=2},
+    @{Name='cli_1_1_collector_already_finished_when_cancel_sent';Xml='Fresh';Status='running';RawCli=$true;RawRunning=$true;CancelAlreadyFinished=$true;ExpectedCancels=1;TransportFailures=0;ExpectPass=$true;MaxPolls=1},
+    @{Name='silent_launch_completed_with_exact_fresh_xml';Xml='Fresh';RawCli=$true;RawCompleted=$true;TransportFailures=0;DeferXmlUntilSecondPoll=$true;ExpectPass=$true;MaxPolls=2},
+    @{Name='silent_launch_completed_with_preexisting_xml';Xml='Fresh';RawCli=$true;RawCompleted=$true;TransportFailures=0;PreloadXmlAtLaunch=$true;ExpectPass=$false},
+    @{Name='silent_launch_completed_with_wrong_xml_identities';Xml='WrongNames';RawCli=$true;RawCompleted=$true;TransportFailures=0;ExpectPass=$false},
+    @{Name='direct_running_status_fresh_exact_90';Xml='Fresh';Status='running';RawRunning=$true;TransportFailures=0;DeferXmlUntilSecondPoll=$true;ExpectPass=$true;MaxPolls=2},
     @{Name='pipeline_1_direct_test_discovery';Xml='Fresh';Status='no_tests';TransportFailures=0;DeferXmlUntilSecondPoll=$false;ExpectPass=$true;DirectDiscoveryArray=$true},
     @{Name='transient_transport_then_no_tests_fresh_exact_90';Xml='Fresh';Status='no_tests';TransportFailures=1;DeferXmlUntilSecondPoll=$true;ExpectPass=$true;MaxPolls=2},
     @{Name='previous_xml_with_new_file_mtime';Xml='Previous';Status='no_tests';TransportFailures=0;DeferXmlUntilSecondPoll=$false;ExpectPass=$false},
@@ -166,6 +193,7 @@ $scenarios=@(
     @{Name='terminal_failed_with_fresh_pass_xml';Xml='Fresh';Status='failed';TransportFailures=0;DeferXmlUntilSecondPoll=$false;ExpectPass=$false},
     @{Name='terminal_cancelled_with_fresh_pass_xml';Xml='Fresh';Status='cancelled';TransportFailures=0;DeferXmlUntilSecondPoll=$false;ExpectPass=$false},
     @{Name='three_transport_failures_without_xml';Xml='None';Status='no_tests';TransportFailures=999999;DeferXmlUntilSecondPoll=$false;ExpectPass=$false;MaxPolls=3},
+    @{Name='three_empty_status_replies_without_xml';Xml='None';Status='no_tests';TransportFailures=999999;EmptyStatusReply=$true;ExpectPass=$false;MaxPolls=3},
     @{Name='three_transport_failures_with_stale_xml';Xml='Previous';Status='no_tests';TransportFailures=999999;DeferXmlUntilSecondPoll=$false;ExpectPass=$false;MaxPolls=3},
     @{Name='third_transport_failure_with_fresh_exact_90';Xml='Fresh';Status='no_tests';TransportFailures=3;DeferXmlUntilSecondPoll=$false;WriteXmlOnTransportFailurePoll=3;ExpectPass=$true;MaxPolls=3}
 )
@@ -181,13 +209,15 @@ foreach ($case in $scenarios) {
     [IO.Directory]::CreateDirectory($caseRoot)|Out-Null
     $script:MockXmlPath=Microsoft.PowerShell.Management\Join-Path $caseRoot 'TestResults.xml'
     if ([IO.File]::Exists($script:MockXmlPath)) { [IO.File]::Delete($script:MockXmlPath) }
+    if ($case.PreloadXmlAtLaunch) { Write-MockXml }
     $script:PollCalls=0; $script:RunCalls=0; $script:CancelCalls=0
     $script:StepMessages=@();$script:MockCalls=@()
     $thrown=$null;$accepted=$false;$started=[DateTime]::UtcNow
     try { $null=Invoke-StreetBuildingPipelineTests -CandidateHda 'Assets/PCG/HDA/City/StreetBuilding.hda';$accepted=$true }
     catch { $thrown=$_.Exception.Message }
     $pollBoundCorrect = -not $case.ContainsKey('MaxPolls') -or $script:PollCalls -le $case.MaxPolls
-    $ok = $accepted -eq $case.ExpectPass -and $pollBoundCorrect -and $script:RunCalls -eq 1
+    $cancelCountCorrect = -not $case.ContainsKey('ExpectedCancels') -or $script:CancelCalls -eq $case.ExpectedCancels
+    $ok = $accepted -eq $case.ExpectPass -and $pollBoundCorrect -and $cancelCountCorrect -and $script:RunCalls -eq 1
     $xmlInfo=$null
     if ([IO.File]::Exists($script:MockXmlPath)) {
         [xml]$record=[IO.File]::ReadAllText($script:MockXmlPath)

@@ -68,7 +68,10 @@ namespace PCGBike.Editor.Buildings
             }
             bool policyAvailable = asset != null && StreetBuildingInstanceParameters.Exists(asset, StreetBuildingGenerationPolicy.Parameter)
                 && StreetBuildingInstanceParameters.Exists(asset, StreetBuildingGenerationPolicy.SequenceParameter);
-            using (new EditorGUI.DisabledScope(!state.Valid || state.Cooking || state.Requested || owner.ResolveStyle() == null || !policyAvailable))
+            bool cookAllowed = asset != null && CanCook(asset);
+            if (asset != null && state.Valid && !cookAllowed)
+                EditorGUILayout.HelpBox("可继续编辑参数。Houdini Engine 的设置要求启用建筑后再生成。", MessageType.Info);
+            using (new EditorGUI.DisabledScope(!state.Valid || state.Cooking || state.Requested || owner.ResolveStyle() == null || !policyAvailable || !cookAllowed))
                 if (GUILayout.Button(state.Cooking ? "生成中…" : "生成"))
                 {
                     try { Generate(asset); }
@@ -117,19 +120,7 @@ namespace PCGBike.Editor.Buildings
             if (!StreetBuildingInstanceParameters.Exists(a, StreetBuildingGenerationPolicy.Parameter)
                 || !StreetBuildingInstanceParameters.Exists(a, StreetBuildingGenerationPolicy.SequenceParameter))
                 throw new InvalidOperationException("当前 HDA 定义缺少区间生成参数；请更新并 Rebuild 实例。");
-            var owner = a.GetComponentInParent<StreetBuildingAuthoring>();
-            var state = StreetBuildingPanelState.Get(owner);
-            if (state.Cooking || state.Requested) return false;
-            a.AutoCookOnParameterChange = false; a.SessionSyncAutoCook = false;
-            StreetBuildingRecook.Attach();
-            StreetBuildingRecook.ArmGeneration(a);
-            bool accepted;
-            try { accepted = a.RequestCook(true, true, true, true); }
-            catch { StreetBuildingRecook.DisarmGeneration(a); throw; }
-            if (!accepted) StreetBuildingRecook.DisarmGeneration(a);
-            if (accepted) state.Requested = true;
-            if (!accepted) StreetBuildingPanelState.Fail(owner, "生成请求未被接受");
-            return accepted;
+            return RequestGeneration(a, StreetBuildingRandom.Group.All);
         }
 
         private void DrawRandom()
@@ -149,10 +140,13 @@ namespace PCGBike.Editor.Buildings
             if (selected != strategy) Edit(asset, "random_feasible", selected);
             EditorGUILayout.LabelField("当前方案", string.Join(" / ", StreetBuildingRandom.Groups.Select(g => I("random_seq_" + g).ToString())));
             EditorGUILayout.LabelField("整数候选等概率；可行优先按依赖顺序条件抽样。修改体块会使门窗与附件重新求解。", EditorStyles.wordWrappedMiniLabel);
-            using (new EditorGUILayout.HorizontalScope())
-                for (int i = 0; i < 4; i++)
-                    if (GUILayout.Button(new[] { "重抽体块", "重抽首层", "重抽标准层", "重抽附件" }[i])) GenerateGroup(asset, (StreetBuildingRandom.Group)i);
-            if (GUILayout.Button("复现当前方案（不推进序号）")) GenerateGroup(asset, StreetBuildingRandom.Group.Replay);
+            using (new EditorGUI.DisabledScope(!CanCook(asset)))
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                    for (int i = 0; i < 4; i++)
+                        if (GUILayout.Button(new[] { "重抽体块", "重抽首层", "重抽标准层", "重抽附件" }[i])) GenerateGroup(asset, (StreetBuildingRandom.Group)i);
+                if (GUILayout.Button("复现当前方案（不推进序号）")) GenerateGroup(asset, StreetBuildingRandom.Group.Replay);
+            }
             var copyState = StreetBuildingPanelState.Get(author);
             using (new EditorGUI.DisabledScope(copyState.NeedsResultValidation || copyState.Result == null || copyState.Result.inputHash != copyState.CurrentHash))
                 if (GUILayout.Button(new GUIContent("复制为独立建筑", "先成功生成当前参数；副本保留配置与外观，新随机身份在下一次主动生成时生效。"))) StreetBuildingRandom.Duplicate(author);
@@ -160,16 +154,27 @@ namespace PCGBike.Editor.Buildings
 
         internal static bool GenerateGroup(HEU_HoudiniAsset a, StreetBuildingRandom.Group group)
         {
-            var state = StreetBuildingPanelState.Get(a.GetComponentInParent<StreetBuildingAuthoring>());
-            if (state.Cooking || state.Requested) return false;
             if (!StreetBuildingRandom.Enabled(a)) throw new InvalidOperationException("请先显式启用随机算法 V2。");
+            return RequestGeneration(a, group);
+        }
+
+        private static bool CanCook(HEU_HoudiniAsset a) => a.gameObject.activeInHierarchy || HEU_PluginSettings.CookDisabledGameObjects;
+
+        private static bool RequestGeneration(HEU_HoudiniAsset a, StreetBuildingRandom.Group group)
+        {
+            var owner = a.GetComponentInParent<StreetBuildingAuthoring>(true);
+            var state = StreetBuildingPanelState.Get(owner);
+            if (state.Cooking || state.Requested || !CanCook(a)) return false;
             a.AutoCookOnParameterChange = false; a.SessionSyncAutoCook = false;
             StreetBuildingRecook.Attach(); StreetBuildingRecook.ArmRandomGroup(a, group);
+            // 停用实例重新打开后不会运行 OnEnable 注册异步更新；显式生成走原生同步入口。
+            bool async = a.gameObject.activeInHierarchy;
             bool accepted;
-            try { accepted = a.RequestCook(true, true, true, true); }
+            try { accepted = a.RequestCook(true, async, true, true); }
             catch { StreetBuildingRecook.DisarmGeneration(a); throw; }
-            if (accepted) state.Requested = true;
-            else { StreetBuildingRecook.DisarmGeneration(a); StreetBuildingPanelState.Fail(a.GetComponentInParent<StreetBuildingAuthoring>(), "生成请求未被接受"); }
+            if (!async || !accepted) StreetBuildingRecook.DisarmGeneration(a);
+            if (accepted) state.Requested = async;
+            else StreetBuildingPanelState.Fail(owner, "生成请求未被接受");
             return accepted;
         }
 
@@ -218,6 +223,23 @@ namespace PCGBike.Editor.Buildings
         }
         private void DrawGround(StreetBuildingPanelState.State state)
         {
+            const string mode = StreetBuildingGenerationPolicy.ArcadeModeParameter;
+            const string frontage = StreetBuildingGenerationPolicy.ArcadeFrontageParameter;
+            if (asset.Parameters.GetParameter(mode) != null)
+            {
+                Popup(mode, "首层形式", new[] { "普通", "骑楼" }, showLastValue: false);
+                if (CandidateIncludes(mode, 1))
+                {
+                    DrawArcadeDepth();
+                    Popup(frontage, "骑楼临街范围", new[] { "主临街面", "主临街面与次临街面" }, showLastValue: false);
+                    var style = author.ResolveStyle();
+                    if (style != null)
+                    {
+                        string missing = StreetBuildingStyleValidator.MissingArcadePrefabMessage(style);
+                        if (!string.IsNullOrEmpty(missing)) EditorGUILayout.HelpBox(missing, MessageType.Warning);
+                    }
+                }
+            }
             Popup("ground_floor_use", "首层用途", new[] { "住宅", "商业" }, new[] { 1, 2 }); int use = I("ground_floor_use");
             if (CandidateIncludes("ground_floor_use", 1) && CandidateIncludes("ground_floor_use", 2)) EditorGUILayout.LabelField("本次实际用途", state.Result == null ? "尚无可确认的结果" : (state.Result.actualUse == 2 ? "商业" : "住宅")
                 + (state.CurrentHash == state.Result.inputHash ? "" : "（上次成功结果）"));
@@ -527,6 +549,49 @@ namespace PCGBike.Editor.Buildings
             float upper = p.HasValue && p.Value.hasMax ? p.Value.max : Mathf.Max(1, F(name) * 2);
             DrawRange(name, label, F(name), F(name), lower, upper, false);
         }
+        private void DrawArcadeDepth()
+        {
+            const string depth = StreetBuildingGenerationPolicy.ArcadeDepthParameter;
+            const int lower = StreetBuildingGenerationPolicy.ArcadeMinCells;
+            const int upper = StreetBuildingGenerationPolicy.ArcadeMaxCells;
+            float actual = F(depth, 3f);
+            var rule = StreetBuildingGenerationPolicy.Number(policy, depth, actual, actual);
+            float cellWidth = author.ResolveStyle()?.CellWidth ?? 0;
+            bool legacy = rule.unit != StreetBuildingGenerationPolicy.ArcadeCellsUnit;
+            bool usableWidth = float.IsFinite(cellWidth) && cellWidth > 0;
+            float min = rule.min, max = rule.max;
+            if (legacy)
+            {
+                min = usableWidth && float.IsFinite(min) ? Mathf.Clamp(Mathf.Floor(min / cellWidth + .0001f), lower, upper) : lower;
+                max = usableWidth && float.IsFinite(max) ? Mathf.Clamp(Mathf.Ceil(max / cellWidth - .0001f), min, upper) : upper;
+            }
+
+            EditorGUILayout.LabelField("店面退深（格，沿各临街面外沿向内，每栋一次）");
+            EditorGUI.BeginChangeCheck();
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                min = EditorGUILayout.DelayedIntField(Mathf.RoundToInt(min), GUILayout.Width(45));
+                EditorGUILayout.MinMaxSlider(ref min, ref max, lower, upper);
+                max = EditorGUILayout.DelayedIntField(Mathf.RoundToInt(max), GUILayout.Width(45));
+            }
+            bool changed = EditorGUI.EndChangeCheck();
+            min = Mathf.Clamp(Mathf.Round(min), lower, upper);
+            max = Mathf.Clamp(Mathf.Round(max), min, upper);
+            if (legacy && !changed)
+            {
+                string metres = rule.min == rule.max ? $"{rule.min:0.###}" : $"{rule.min:0.###}～{rule.max:0.###}";
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    EditorGUILayout.LabelField($"当前沿用 {metres} 米", EditorStyles.miniLabel);
+                    changed = GUILayout.Button("采用当前格数", GUILayout.ExpandWidth(false));
+                }
+            }
+            if (changed) SaveRule(StreetBuildingGenerationPolicy.ArcadeDepthCells(min, max));
+            string mode = min == max ? "固定" : "每栋随机取一个整数";
+            string scale = usableWidth ? $"，1 格 = {cellWidth:0.###} 米" : "，缺少有效素材格宽";
+            EditorGUILayout.LabelField($"{mode}{scale}。实际退深见生成诊断。", EditorStyles.miniLabel);
+        }
+
         private void DrawRange(string name, string label, float fallbackMin, float fallbackMax, float lower, float upper, bool integer)
         {
             var rule = StreetBuildingGenerationPolicy.Number(policy, name, fallbackMin, fallbackMax);
@@ -534,8 +599,8 @@ namespace PCGBike.Editor.Buildings
             EditorGUILayout.LabelField(label);
             using (new EditorGUILayout.HorizontalScope())
             {
-                GUILayout.Label(integer ? Mathf.RoundToInt(min).ToString() : min.ToString("0.###", CultureInfo.InvariantCulture), GUILayout.Width(45));
                 EditorGUI.BeginChangeCheck();
+                GUILayout.Label(integer ? Mathf.RoundToInt(min).ToString() : min.ToString("0.###", CultureInfo.InvariantCulture), GUILayout.Width(45));
                 EditorGUILayout.MinMaxSlider(ref min, ref max, lower, upper);
                 if (EditorGUI.EndChangeCheck())
                 {
@@ -564,7 +629,7 @@ namespace PCGBike.Editor.Buildings
             policyHash = StreetBuildingPanelState.Get(author).CurrentHash;
         }
         private void Toggle(string name, string label) => Popup(name, label, new[] { "关", "开" });
-        private void Popup(string name, string label, string[] choices, int[] values = null)
+        private void Popup(string name, string label, string[] choices, int[] values = null, bool showLastValue = true)
         {
             int[] known = StreetBuildingGenerationPolicy.Values(name);
             if (known != null)
@@ -595,7 +660,7 @@ namespace PCGBike.Editor.Buildings
                 }
                 string status = (mask & (mask - 1)) == 0 ? "固定" : "随机单项";
                 int actual = Array.IndexOf(values, I(name));
-                if (actual >= 0 && StreetBuildingPanelState.Get(author).Result != null) status += "；上次实际 " + choices[actual];
+                if (showLastValue && actual >= 0 && StreetBuildingPanelState.Get(author).Result != null) status += "；上次实际 " + choices[actual];
                 EditorGUILayout.LabelField(status, EditorStyles.miniLabel);
                 return;
             }

@@ -13,6 +13,7 @@ MonoBehaviour:
   m_Name: SBStyle2
   m_EditorClassIdentifier: 
   _cellWidth: 2
+  _halfBayParapetCorners: 0
   _groundFloorHeight: 4
   _typicalFloorHeight: 3
   _layerSchema: 1
@@ -39,6 +40,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 5463021423013316756, guid: 0bcfec297f7190a4d8d25ee7401cc1c4,
         type: 3}
       _moduleRole: 2
@@ -59,6 +61,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 7169601612481079615, guid: a461932c37b37cd42a330219eaaaeb4c,
         type: 3}
       _moduleRole: 0
@@ -79,6 +82,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     _sideRear: []
     _corners: []
     _trim:
@@ -102,6 +106,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 3812161037864164244, guid: 82745cdc090d3024e815888abda913e7,
         type: 3}
       _moduleRole: 13
@@ -122,6 +127,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 3812161037864164244, guid: 82745cdc090d3024e815888abda913e7,
         type: 3}
       _moduleRole: 8
@@ -142,6 +148,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 2550853259252286404, guid: 38d91478b7ad41b42a489759fe94ace8,
         type: 3}
       _moduleRole: 22
@@ -162,6 +169,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     _roofSurface: []
     _attachments:
     - _prefab: {fileID: 519059050975182116, guid: 35de97bd4f3538e44b04948eb7ddde75,
@@ -184,6 +192,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 2042542091701538004, guid: cfc5e5171d7fa8b4990747ac98de6a1c,
         type: 3}
       _moduleRole: 15
@@ -204,6 +213,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 6744047699037558627, guid: cd3132540ead18f40a16ec7c9f71044e,
         type: 3}
       _moduleRole: 15
@@ -224,6 +234,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 7283339831510073808, guid: 4092ee4d2db9c7f4882650fb66a95a4f,
         type: 3}
       _moduleRole: 23
@@ -244,6 +255,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: -0.3, z: 0.4}
       _connectionRadius: 0.05
       _connectionLengthRange: {x: 1, y: 1}
+      _style3Anchors: []
     - _prefab: {fileID: 7291599808662899494, guid: 7aeea400dddeaff4785b0b418c4fb54c,
         type: 3}
       _moduleRole: 23
@@ -264,6 +276,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 1, z: 0.1}
       _connectionRadius: 0.05
       _connectionLengthRange: {x: 0.05, y: 1}
+      _style3Anchors: []
     - _prefab: {fileID: 2243152135112685530, guid: aeff4771b2af68343a8b02351e5e41c3,
         type: 3}
       _moduleRole: 23
@@ -284,6 +297,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0.25, z: 0.35}
       _connectionRadius: 0.05
       _connectionLengthRange: {x: 1, y: 1}
+      _style3Anchors: []
     - _prefab: {fileID: 6324402261448649751, guid: 04782f5cf21c1a74bacf695fd53c9646,
         type: 3}
       _moduleRole: 23
@@ -304,6 +318,42 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0.5, z: 0.5}
       _connectionRadius: 0.05
       _connectionLengthRange: {x: 1, y: 1}
+      _style3Anchors: []
+    _arcade:
+      _modules:
+      - _prefab: {fileID: 3091626396654005318, guid: 5a68929cce599d74ab03082858f74739,
+          type: 3}
+        _role: 0
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      - _prefab: {fileID: 3457032001211480903, guid: ef18e80bf84342046a9036b843a43a8e,
+          type: 3}
+        _role: 1
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      - _prefab: {fileID: 1554722542001085240, guid: 1fdd8335c66652a42a23ee7089150a4a,
+          type: 3}
+        _role: 2
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      - _prefab: {fileID: 8336984607208029924, guid: 89d0a7663c988dc4ca06824b69e2adf8,
+          type: 3}
+        _role: 3
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      _listMigrated: 1
+      _column: {fileID: 0}
+      _beam: {fileID: 0}
+      _soffit: {fileID: 0}
+      _paving: {fileID: 0}
   _upper:
     _height: 3
     _facade:
@@ -327,6 +377,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 912537063030972668, guid: 101ea214de0dd844fbce77574624fd09,
         type: 3}
       _moduleRole: 4
@@ -347,6 +398,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 3764313431021278019, guid: 3bb33d6e5aa0b9c40beeecd77219e474,
         type: 3}
       _moduleRole: 4
@@ -367,6 +419,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 5463021423013316756, guid: 0bcfec297f7190a4d8d25ee7401cc1c4,
         type: 3}
       _moduleRole: 5
@@ -387,6 +440,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     _sideRear: []
     _corners: []
     _trim:
@@ -410,6 +464,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     _roofSurface: []
     _attachments:
     - _prefab: {fileID: 2014636654640155662, guid: 03521fa08557889458b1780a9e6c9b55,
@@ -432,6 +487,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 2179893148767821743, guid: 7a3725ebbca405a4093e0238b821399f,
         type: 3}
       _moduleRole: 16
@@ -452,6 +508,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 5980470941169694724, guid: 295a3824fc0e5744f826ad557668f341,
         type: 3}
       _moduleRole: 16
@@ -472,6 +529,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 2043326918376876925, guid: 21ca776aa2a56b041acc3640792f6543,
         type: 3}
       _moduleRole: 16
@@ -492,6 +550,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 9129223171691457221, guid: f57350fca1ce52440abb8293b271f3e9,
         type: 3}
       _moduleRole: 16
@@ -512,6 +571,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 7291599808662899494, guid: 7aeea400dddeaff4785b0b418c4fb54c,
         type: 3}
       _moduleRole: 23
@@ -532,6 +592,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 1, z: 0.1}
       _connectionRadius: 0.05
       _connectionLengthRange: {x: 0.05, y: 1}
+      _style3Anchors: []
     - _prefab: {fileID: 2243152135112685530, guid: aeff4771b2af68343a8b02351e5e41c3,
         type: 3}
       _moduleRole: 23
@@ -552,6 +613,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0.25, z: 0.35}
       _connectionRadius: 0.05
       _connectionLengthRange: {x: 1, y: 1}
+      _style3Anchors: []
     - _prefab: {fileID: 6324402261448649751, guid: 04782f5cf21c1a74bacf695fd53c9646,
         type: 3}
       _moduleRole: 23
@@ -572,6 +634,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0.5, z: 0.5}
       _connectionRadius: 0.05
       _connectionLengthRange: {x: 1, y: 1}
+      _style3Anchors: []
   _roof:
     _height: 0
     _facade: []
@@ -599,6 +662,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 2909048818575473331, guid: cdb62cd39599bc44f810a8c8d6e8e580,
         type: 3}
       _moduleRole: 9
@@ -619,6 +683,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 2578487924591670230, guid: 22539389cb993964289fb9d88745d041,
         type: 3}
       _moduleRole: 20
@@ -639,6 +704,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 6065689317624231242, guid: 2a78c29eae0c5fb4fa751808923a3613,
         type: 3}
       _moduleRole: 21
@@ -659,6 +725,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     _attachments:
     - _prefab: {fileID: 4368552990346168961, guid: fb88a970d4a0f4648bdc2736d9edf253,
         type: 3}
@@ -680,6 +747,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 289902882621180165, guid: f382f7a6e7e8083479eb8ddd9ca670aa,
         type: 3}
       _moduleRole: 18
@@ -700,6 +768,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 9140474546494788922, guid: 25f23407a70774a438170c5c9ef057e7,
         type: 3}
       _moduleRole: 18
@@ -720,6 +789,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
     - _prefab: {fileID: 5511827174320764081, guid: 9236823335026554d93ab764f0bdeef4,
         type: 3}
       _moduleRole: 23
@@ -740,6 +810,7 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0.3, z: 0.02}
       _connectionRadius: 0.05
       _connectionLengthRange: {x: 1, y: 1}
+      _style3Anchors: []
     - _prefab: {fileID: 6338904240114417060, guid: 00522b1f5aa793343ba67c93cd788507,
         type: 3}
       _moduleRole: 16
@@ -760,6 +831,12 @@ MonoBehaviour:
       _connectionEnd: {x: 0, y: 0, z: 0}
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
+      _style3Anchors: []
+  _arcadeMigrated: 1
+  _arcadeColumn: {fileID: 0}
+  _arcadeBeam: {fileID: 0}
+  _arcadeSoffitPrefab: {fileID: 0}
+  _arcadePavingPrefab: {fileID: 0}
   _groundFacade: []
   _upperFacade: []
   _sideRear: []

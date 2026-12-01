@@ -1294,6 +1294,9 @@ def _pcg_persist_live(expected_path, expected_type, expected_hip, expected_defin
             import streetbuilding_style3_attachments
             importlib.reload(streetbuilding_style3_attachments)
             promoted_templates = streetbuilding_style3_attachments.promote(promoted_templates, asset)
+        if not preserve_public_interface and asset.parm('ground_arcade') is not None:
+            from patch_streetbuilding_arcade import promote_arcade
+            promoted_templates = promote_arcade(promoted_templates, asset)
     if expected_type == 'pcgbike::CityRoad::1.0' and not preserve_public_interface:
         # Preserve canonical definition identities while promoting the categorized UI.
         if len(asset.parmTemplateGroup().findIndices('road_network_source')) > 1:

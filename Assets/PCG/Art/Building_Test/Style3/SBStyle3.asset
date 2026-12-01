@@ -13,6 +13,7 @@ MonoBehaviour:
   m_Name: SBStyle3
   m_EditorClassIdentifier: PCGBike.Authoring::PCGBike.Buildings.StreetBuildingStyleConfig
   _cellWidth: 2
+  _halfBayParapetCorners: 0
   _groundFloorHeight: 3
   _typicalFloorHeight: 3
   _layerSchema: 1
@@ -374,6 +375,41 @@ MonoBehaviour:
       _connectionRadius: 0.035
       _connectionLengthRange: {x: 1, y: 1}
       _style3Anchors: []
+    _arcade:
+      _modules:
+      - _prefab: {fileID: 2223010610259824883, guid: ada5f4d87715df64fb2a5e3aae923c1b,
+          type: 3}
+        _role: 0
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      - _prefab: {fileID: 3640175476145760652, guid: a84e78a8f05d210489b45982b4f0e617,
+          type: 3}
+        _role: 1
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      - _prefab: {fileID: 1692402461977614314, guid: b50995abc3980df40ac833b382885e72,
+          type: 3}
+        _role: 2
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      - _prefab: {fileID: 1813648250578513252, guid: f99bd9c1cbe96ad4cb3188465fcefac6,
+          type: 3}
+        _role: 3
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      _listMigrated: 1
+      _column: {fileID: 0}
+      _beam: {fileID: 0}
+      _soffit: {fileID: 0}
+      _paving: {fileID: 0}
   _upper:
     _height: 3
     _facade:
@@ -926,6 +962,11 @@ MonoBehaviour:
       _connectionRadius: 0.035
       _connectionLengthRange: {x: 1, y: 1}
       _style3Anchors: []
+  _arcadeMigrated: 1
+  _arcadeColumn: {fileID: 0}
+  _arcadeBeam: {fileID: 0}
+  _arcadeSoffitPrefab: {fileID: 0}
+  _arcadePavingPrefab: {fileID: 0}
   _groundFacade: []
   _upperFacade: []
   _sideRear: []

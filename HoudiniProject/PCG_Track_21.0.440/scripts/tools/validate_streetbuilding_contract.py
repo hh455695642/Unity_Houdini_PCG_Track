@@ -511,7 +511,11 @@ def assert_network(asset: hou.Node, contract: dict[str, Any]) -> None:
     require(core.node("BUILD_FACADE_CELLS").inputs()[:2] == (
         core.node("PARSE_GENERATION_RULES"), core.node("PARSE_UNITY_INSTANCE_CATALOG")),
         "Facade-cell wiring failed")
-    require(core.node("ALLOCATE_FACADE_CAPACITY").input(0) == core.node("BUILD_FACADE_CELLS"),
+    grid = core.node("FIT_GROUND_ARCADE_CELLS")
+    require(grid is not None and grid.inputs()[:2] == (
+        core.node("BUILD_FACADE_CELLS"), core.node("PLAN_GROUND_ARCADE")) and
+            core.node("ALLOCATE_FACADE_CAPACITY").input(0) == grid and
+            core.node("SELECT_FACADE_VARIANTS").input(2) == core.node("BUILD_FACADE_CELLS"),
             "Facade allocator wiring failed")
     require(core.node("SELECT_FACADE_MODULES").inputs()[:2] == (
         core.node("SELECT_FACADE_VARIANTS"), core.node("ALLOCATE_FACADE_CAPACITY")),
@@ -569,11 +573,20 @@ def assert_network(asset: hou.Node, contract: dict[str, Any]) -> None:
             "Reference metadata wiring failed")
     require(core.node("DETAIL_MODULE_SOURCE_SWITCH").input(1)
             == core.node("VALIDATE_DIRECT_DETAIL_INSTANCES"), "Detail switch wiring failed")
-    require(core.node("OUT_DETAIL_INSTANCES").input(0)
-            == core.node("DETAIL_MODULE_SOURCE_SWITCH"), "Detail output wiring failed")
+    arcade_instances = core.node("BUILD_GROUND_ARCADE_PREFAB_INSTANCES")
+    require(arcade_instances is not None and arcade_instances.inputs() == (
+        core.node("DETAIL_MODULE_SOURCE_SWITCH"), core.node("PLAN_GROUND_ARCADE"),
+        core.node("SELECT_FACADE_MODULES")), "Arcade Prefab wiring failed")
+    require(core.node("OUT_DETAIL_INSTANCES").input(0) == arcade_instances,
+            "Detail output wiring failed")
     empty = core.node("EMPTY_GEOMETRY")
-    for name in ("OUT_BUILDING_LOD1", "OUT_BUILDING_LOD2", "OUT_BUILDING_COLLISION"):
+    for name in ("OUT_BUILDING_LOD1", "OUT_BUILDING_LOD2"):
         require(node(asset, name).input(0) == empty, f"{name} must remain empty")
+    require(node(asset, "OUT_BUILDING_COLLISION").input(0) == core.node("BUILD_GROUND_ARCADE_COLLISION"),
+            "Arcade collision must remain an independent native output")
+    require(node(asset, "OUT_GROUND_ARCADE_STRUCTURE").input(0) == empty and
+            core.node("BUILD_GROUND_ARCADE_STRUCTURE") is None,
+            "Arcade structure output is an empty compatibility socket")
     require(node(asset, "OUT_BUILDING_METADATA").input(0) == core.node("BUILD_METADATA"),
             "Metadata output must expose rule diagnostics")
 
@@ -2344,7 +2357,7 @@ def validate(hda: Path, hip: Path, contract_path: Path) -> dict[str, Any]:
                 "StreetBuilding.V13.PrefabFilenameVariant",
                 "StreetBuilding.Layers.StyleDefaultsAndOverrides", "StreetBuilding.Layers.FloorOwnership",
                 "StreetBuilding.Layers.IndependentSelection", "StreetBuilding.Layers.MigrationAndTransactions",
-                "StreetBuilding.Panel.GenerationPolicy"}
+                "StreetBuilding.Panel.GenerationPolicy", "StreetBuilding.Arcade.StylePalette"}
     expected.update({"StreetBuilding.Roof.CountModes", "StreetBuilding.Roof.LegacyPlacement",
                      "StreetBuilding.Roof.SeededDeterminism", "StreetBuilding.Roof.IndependentRandomDomains",
                      "StreetBuilding.Roof.CapacityRetainsRequest", "StreetBuilding.Roof.SourceBoundsAndReservations",
@@ -2358,6 +2371,10 @@ def validate(hda: Path, hip: Path, contract_path: Path) -> dict[str, Any]:
     require(not fresh.isEditable(), "Fresh validation instance must remain locked")
     assert_interface(fresh, contract)
     assert_network(fresh, contract)
+    from streetbuilding_arcade_contract import validate_arcade
+    arcade = validate_arcade(fresh, STYLE_CATALOG)
+    from streetbuilding_arcade_palette_contract import validate_arcade_palette
+    arcade_palette = validate_arcade_palette(fresh, STYLE_CATALOG)
     half_bay_parapet = assert_half_bay_parapet(fresh)
     from validate_streetbuilding_random import validate_random
     random_v2 = validate_random(fresh)
@@ -2403,7 +2420,7 @@ def validate(hda: Path, hip: Path, contract_path: Path) -> dict[str, Any]:
     roof_placement = assert_roof_placement(fresh, configure, geometry, STYLE_CATALOG)
     from validate_streetbuilding_style3 import run_style3_contract
     style3_attachments = run_style3_contract(fresh)
-    return {"style3_attachments": style3_attachments, "pipe_placement": pipe_placement, "random_v2": random_v2, "attachment_diagnostics": attachment_diagnostics, "reference_attachments": reference_attachments, "roof_placement": roof_placement, "trim_missing": trim_missing, "ground_corner": ground_corner, "trim_endpoints": trim_endpoints, "core_cleanup": core_cleanup, "maintenance": maintenance, "instance_rules": instance_rules, "facade_modes": validate_facade_modes(fresh), "parameters": validate_parameters(fresh), "notches": validate_notches(fresh), "status": "PASS", "asset_type": fresh.type().name(), "instance": fresh.path(),
+    return {"ground_arcade": arcade, "arcade_palette": arcade_palette, "style3_attachments": style3_attachments, "pipe_placement": pipe_placement, "random_v2": random_v2, "attachment_diagnostics": attachment_diagnostics, "reference_attachments": reference_attachments, "roof_placement": roof_placement, "trim_missing": trim_missing, "ground_corner": ground_corner, "trim_endpoints": trim_endpoints, "core_cleanup": core_cleanup, "maintenance": maintenance, "instance_rules": instance_rules, "facade_modes": validate_facade_modes(fresh), "parameters": validate_parameters(fresh), "notches": validate_notches(fresh), "status": "PASS", "asset_type": fresh.type().name(), "instance": fresh.path(),
             "locked": not fresh.isEditable(), "internal_proxy": assert_internal(fresh),
             "prefab_filename_variant": assert_prefab_filename_variant(fresh),
             "versionless_full_envelope": assert_full_envelope(fresh),
@@ -2514,6 +2531,9 @@ def _sb_export_candidate(path):
         templates = promote_style3(templates, asset)
     # Promote only the approved field, preserving canonical definition folders.
     templates.replace('lod_outputs_enabled', asset.parmTemplateGroup().find('lod_outputs_enabled'))
+    if asset.parm('ground_arcade') is not None:
+        from patch_streetbuilding_arcade import promote_arcade
+        templates = promote_arcade(templates, asset)
     candidate_hda = candidate / 'StreetBuilding.hda'
     candidate_hip = candidate / 'StreetBuilding.hip'
     definition.copyToHDAFile(str(candidate_hda))

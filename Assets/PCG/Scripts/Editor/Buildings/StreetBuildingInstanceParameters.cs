@@ -52,12 +52,16 @@ namespace PCGBike.Editor.Buildings
                 throw new InvalidOperationException("无法恢复实例参数预设。");
         }
 
-        internal static bool Exists(HEU_HoudiniAsset a, string name) =>
-            // Scene reopen/domain reload leaves a cold asset at ID -1 until
-            // HEU reloads it. Session Sync can invoke BeforeCook in this gap;
-            // there is no HAPI node to query and no instance value to rewrite.
-            a != null && a.AssetID >= 0 &&
-            a.GetAssetSession(false)?.GetParmIDFromName(a.AssetID, name, out _) == true;
+        internal static bool Exists(HEU_HoudiniAsset a, string name) => TryParameterId(a, name, out _);
+
+        private static bool TryParameterId(HEU_HoudiniAsset a, string name, out int id)
+        {
+            id = -1;
+            if (a == null || a.AssetID < 0) return false;
+            var session = a.GetAssetSession(false);
+            // HAPI can succeed with an invalid ID when an optional multiparm row no longer exists.
+            return session != null && session.GetParmIDFromName(a.AssetID, name, out id) && id >= 0;
+        }
 
         internal static int Int(HEU_HoudiniAsset a, string name, int fallback = 0)
         {
@@ -95,8 +99,8 @@ namespace PCGBike.Editor.Buildings
             var p = a?.Parameters?.GetParameter(name);
             if (p?._floatValues?.Length > 0) return p._floatValues[0];
             var s = a?.GetAssetSession(false);
-            if (s == null || !s.GetParmIDFromName(a.AssetID, name, out int id)) return fallback;
-            var info = FindInfo(a, id);
+            if (!TryParameterId(a, name, out int id)) return fallback;
+            var info = FindInfo(a, name, id);
             if (info.floatValuesIndex < 0) return fallback;
             var values = new float[1];
             return s.GetParamFloatValues(a.AssetID, values, info.floatValuesIndex, 1) ? values[0] : fallback;
@@ -106,19 +110,18 @@ namespace PCGBike.Editor.Buildings
         {
             var cached = a.Parameters.GetParameter(name);
             if (cached != null) return cached._parmInfo;
-            var session = a.GetAssetSession(false);
-            if (session == null || !session.GetParmIDFromName(a.AssetID, name, out int id))
+            if (!TryParameterId(a, name, out int id))
                 throw new InvalidOperationException("Missing HDA parameter: " + name);
             // Hidden conditional fields have no HEU Inspector cache; their type
             // still comes from HAPI. Only queried during explicit generation.
-            return FindInfo(a, id);
+            return FindInfo(a, name, id);
         }
 
         internal static void SetFloat(HEU_HoudiniAsset a, string name, float value)
         {
+            if (!TryParameterId(a, name, out int id)) throw new InvalidOperationException("Missing HDA parameter: " + name);
             var s = a.GetAssetSession(false);
-            if (!s.GetParmIDFromName(a.AssetID, name, out int id)) throw new InvalidOperationException("Missing HDA parameter: " + name);
-            var info = FindInfo(a, id);
+            var info = FindInfo(a, name, id);
             var values = new[] { value };
             if (info.floatValuesIndex < 0 || !s.SetParamFloatValues(a.AssetID, ref values, info.floatValuesIndex, 1))
                 throw new InvalidOperationException(name + " rejected by HAPI.");
@@ -126,14 +129,14 @@ namespace PCGBike.Editor.Buildings
             if (p?._floatValues?.Length > 0) p._floatValues[0] = value;
         }
 
-        private static HAPI_ParmInfo FindInfo(HEU_HoudiniAsset a, int id)
+        private static HAPI_ParmInfo FindInfo(HEU_HoudiniAsset a, string name, int id)
         {
             var node = new HAPI_NodeInfo(); var s = a.GetAssetSession(false);
             if (!s.GetNodeInfo(a.AssetID, ref node, false)) throw new InvalidOperationException("HAPI instance unavailable");
             var parms = new HAPI_ParmInfo[node.parmCount];
             if (!s.GetParams(a.AssetID, parms, 0, parms.Length)) throw new InvalidOperationException("HAPI parameters unreadable");
             foreach (var p in parms) if (p.id == id) return p;
-            throw new InvalidOperationException("HAPI parameter ID missing");
+            throw new InvalidOperationException($"HAPI parameter metadata missing: {name} (ID {id}).");
         }
 
         // Multiparm 结构变化只刷新缓存，不 Cook。项目适配层封装现有插件的私有缓存入口。

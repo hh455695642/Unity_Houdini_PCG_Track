@@ -1,0 +1,69 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 44e76d57e26e60a41b72dcf5f776af52, type: 3}
+  m_Name: CityRoadArcadeFrontages
+  m_EditorClassIdentifier: Assembly-CSharp-Editor::PCG.CityRoad.Editor.CityRoadFrontageCatalog
+  entries:
+  - prefab: {fileID: 4301796098622383565, guid: dcca4c1134c46f448a64fab1ff23ca82,
+      type: 3}
+    frontage: {x: -6, y: 6, z: 0}
+    occupancy:
+      serializedVersion: 2
+      x: -6.08
+      y: -10
+      width: 12.16
+      height: 10.25
+  - prefab: {fileID: 9171672074585904459, guid: 8bda9dbf1fa2816449a43971e0dbc519,
+      type: 3}
+    frontage: {x: -6, y: 6, z: 0}
+    occupancy:
+      serializedVersion: 2
+      x: -6.08
+      y: -10
+      width: 12.16
+      height: 10.25
+  - prefab: {fileID: 2700828906897786544, guid: 98c112daab73877469055f1fcd0e9d04,
+      type: 3}
+    frontage: {x: -4, y: 4, z: 0}
+    occupancy:
+      serializedVersion: 2
+      x: -4.2400002
+      y: -8.24
+      width: 8.4800005
+      height: 8.4800005
+  - prefab: {fileID: 4156189010788532213, guid: 2fb601959306acd4896c2f7723393601,
+      type: 3}
+    frontage: {x: -6, y: 6, z: 0}
+    occupancy:
+      serializedVersion: 2
+      x: -6.2400002
+      y: -10.24
+      width: 12.4800005
+      height: 10.4800005
+  - prefab: {fileID: 8203982560976981121, guid: ee82f91beaf2be24f9a38412cf2d13e4,
+      type: 3}
+    frontage: {x: -5, y: 5, z: 0}
+    occupancy:
+      serializedVersion: 2
+      x: -5.21
+      y: -10.21
+      width: 10.42
+      height: 10.42
+  - prefab: {fileID: 4843362470968397012, guid: 13012d2048af1254791e3cf0d197e9d9,
+      type: 3}
+    frontage: {x: -4, y: 4, z: 0}
+    occupancy:
+      serializedVersion: 2
+      x: -4.11
+      y: -10.11
+      width: 8.22
+      height: 10.219999

@@ -46,6 +46,7 @@
     "DETAIL_INSTANCE_POINTS": "attribwrangle",
     "VALIDATE_DIRECT_DETAIL_INSTANCES": "attribwrangle",
     "DETAIL_MODULE_SOURCE_SWITCH": "switch",
+    "BUILD_GROUND_ARCADE_PREFAB_INSTANCES": "attribwrangle",
     "BUILD_METADATA": "attribwrangle",
     "OUT_BUILDING_LOD0": "output",
     "OUT_BUILDING_LOD1": "output",
@@ -55,6 +56,7 @@
     "OUT_BUILDING_METADATA": "output",
     "SELECT_FACADE_VARIANTS": "attribwrangle",
     "OUT_BUILDING_PREVIEW": "output",
+    "OUT_GROUND_ARCADE_STRUCTURE": "output",
     "FRONT_TARGET_FILTER": "blast",
     "FRONT_POINTS_ONLY": "blast",
     "SIDE_REAR_TARGET_FILTER": "blast",
@@ -73,7 +75,8 @@
     "OUT_DETAIL_INSTANCES",
     "OUT_BUILDING_COLLISION",
     "OUT_BUILDING_METADATA",
-    "OUT_BUILDING_PREVIEW"
+    "OUT_BUILDING_PREVIEW",
+    "OUT_GROUND_ARCADE_STRUCTURE"
   ],
   "required_attributes": [
     "unity_instance",
@@ -240,6 +243,7 @@
     "detail_instances_per_building": 64
   },
   "contract_ids": [
+    "StreetBuilding.GroundArcade.OpenEndsAndCorner",
     "StreetBuilding.Preview.OutwardNormals",
     "StreetBuilding.Preview.ParapetCornerEnvelope",
     "StreetBuilding.Interface.Inputs",
@@ -419,6 +423,7 @@
     "StreetBuilding.Panel.RuleRevision",
     "StreetBuilding.Panel.ActiveFieldPersistence",
     "StreetBuilding.Panel.GenerationPolicy",
+    "StreetBuilding.Arcade.StylePalette",
     "StreetBuilding.Random.IntegerSemantics",
     "StreetBuilding.Random.StableContext",
     "StreetBuilding.Random.GroupIsolation",

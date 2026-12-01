@@ -298,6 +298,41 @@ MonoBehaviour:
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
       _style3Anchors: []
+    _arcade:
+      _modules:
+      - _prefab: {fileID: 9024590310288687710, guid: 6b138c628b2f1364eb39fd79101bfdb8,
+          type: 3}
+        _role: 0
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      - _prefab: {fileID: 6943121071409945829, guid: 201109a22ac3ddc40a56730a5621fc31,
+          type: 3}
+        _role: 1
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      - _prefab: {fileID: 4952617566000013393, guid: 53fb72de2fdd0574c8ab509a50c6f6b2,
+          type: 3}
+        _role: 2
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      - _prefab: {fileID: 5732465095664608754, guid: 0f2b659731eaafb44abc622e7de579d5,
+          type: 3}
+        _role: 3
+        _enabled: 1
+        _weight: 1
+        _fitRange: {x: 0, y: 0}
+        _depthRange: {x: 0, y: 0}
+      _listMigrated: 1
+      _column: {fileID: 0}
+      _beam: {fileID: 0}
+      _soffit: {fileID: 0}
+      _paving: {fileID: 0}
   _upper:
     _height: 3
     _facade:
@@ -629,6 +664,11 @@ MonoBehaviour:
       _connectionRadius: 0
       _connectionLengthRange: {x: 0, y: 0}
       _style3Anchors: []
+  _arcadeMigrated: 1
+  _arcadeColumn: {fileID: 0}
+  _arcadeBeam: {fileID: 0}
+  _arcadeSoffitPrefab: {fileID: 0}
+  _arcadePavingPrefab: {fileID: 0}
   _groundFacade: []
   _upperFacade: []
   _sideRear: []

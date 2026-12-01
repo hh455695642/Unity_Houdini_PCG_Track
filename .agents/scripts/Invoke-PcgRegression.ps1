@@ -83,17 +83,102 @@ function Invoke-Hython {
     }
 }
 
+function Convert-PcgUnityReply {
+    param([string]$Text, [int]$ExitCode, [string]$Kind)
+    $failure = { param([string]$Message) [pscustomobject]@{ success=$false; errors=@($Message); data=$null } }
+    if ($ExitCode -ne 0) { return (& $failure "Unity $Kind failed (exit $ExitCode): $Text") }
+    if ([string]::IsNullOrWhiteSpace($Text)) {
+        # An async launch may have no result on CLI 1.1. The subsequent status
+        # and exact, fresh test XML still determine whether the run passed.
+        if ($Kind -eq 'test_run') { return [pscustomobject]@{ success=$true; data=$null } }
+        return (& $failure "Unity $Kind returned no response.")
+    }
+    try { $payload = ConvertFrom-Json -InputObject $Text -ErrorAction Stop }
+    catch {
+        # CLI 1.1 emits list results as one JSON record per line.
+        if ($Kind -notin @('scenes','assets','tests')) {
+            return (& $failure "Unity $Kind returned invalid JSON.")
+        }
+        try {
+            $payload = @($Text -split '\r?\n' | Where-Object { $_.Trim() } |
+                ForEach-Object { ConvertFrom-Json -InputObject $_ -ErrorAction Stop })
+        }
+        catch { return (& $failure "Unity $Kind returned invalid JSON records.") }
+    }
+
+    if ($payload -is [pscustomobject] -and $payload.PSObject.Properties['success']) {
+        if ($payload.success -isnot [bool] -or $payload.data.success -eq $false) {
+            return (& $failure "Unity $Kind reported command failure: $Text")
+        }
+        return $payload
+    }
+
+    $valid = $false
+    switch ($Kind) {
+        'catalog' {
+            if ($payload.commands) { return [pscustomobject]@{ success=$true; data=$payload } }
+        }
+        'eval' { $valid = $payload -is [bool] -and $payload }
+        'editor' {
+            $valid = $payload.playMode -is [string] -and $payload.compiling -is [bool] -and
+                $payload.domainReloadInProgress -is [bool] -and $payload.projectPath -is [string] -and
+                $payload.role -eq 'main' -and [System.IO.Path]::GetFullPath($payload.projectPath).TrimEnd('\','/') -eq
+                [System.IO.Path]::GetFullPath($projectRoot).TrimEnd('\','/')
+        }
+        'console' { $valid = $null -ne $payload -and $payload.dropped -is [bool] -and $payload.PSObject.Properties['entries'] }
+        'refresh' { $valid = $payload.status -in @('compiling','completed','idle','ready','up_to_date') }
+        'save_scene' {
+            $valid = $payload.type -eq 'SceneAsset' -and $payload.assetPath -is [string] -and
+                -not [string]::IsNullOrWhiteSpace($payload.assetPath)
+        }
+        'test_run' { $valid = $payload.status -in @('running','completed') }
+        'test_status' { $valid = $payload.status -in @('running','no_tests','completed','failed','cancelled') }
+        'test_cancel' { $valid = $payload.status -in @('cancelled','no_tests') }
+        default {
+            if ($Kind -in @('scenes','assets','tests')) {
+                $container = @{scenes='scenes'; assets='assets'; tests='Tests'}[$Kind]
+                $wrappedRecords = $null -ne $payload -and $payload.PSObject.Properties[$container]
+                $records = if ($wrappedRecords) { @($payload.$container) } elseif ($null -ne $payload) { @($payload) }
+                $valid = $null -ne $records -or $Text.Trim() -eq '[]' -or $wrappedRecords
+                foreach ($record in $records) {
+                    $recordValid = switch ($Kind) {
+                        'scenes' { $record.path -is [string] -and $record.isDirty -is [bool] }
+                        'assets' { -not [string]::IsNullOrWhiteSpace($record.assetPath) }
+                        'tests' {
+                            -not [string]::IsNullOrWhiteSpace($record.FullName) -and
+                                -not [string]::IsNullOrWhiteSpace($record.Assembly)
+                        }
+                    }
+                    if (-not $recordValid) { $valid = $false; break }
+                }
+                if ($Kind -eq 'assets' -and @($records).Count -ge 20 -and
+                    -not $payload.PSObject.Properties['truncated']) { $valid = $false }
+                if ($valid -and -not $wrappedRecords) { $payload = @($records) }
+            }
+        }
+    }
+    if (-not $valid) { return (& $failure "Unity $Kind returned an unexpected result: $Text") }
+    return [pscustomobject]@{ success=$true; data=[pscustomobject]@{ result=$payload } }
+}
+
 function Resolve-PcgUnityCommand {
     param([string]$LegacyName)
     if (-not $script:PcgCommandNames) {
-        $catalog = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot --json | Out-String | ConvertFrom-Json)
-        if ($LASTEXITCODE -ne 0 -or -not $catalog.success) { throw 'Unity typed command discovery failed.' }
+        $catalogText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot --json | Out-String)
+        $catalog = Convert-PcgUnityReply $catalogText $LASTEXITCODE 'catalog'
+        if (-not $catalog.success -or -not $catalog.data.commands) {
+            # CLI 1.1 lists command families by default.
+            $catalogText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot 'pipeline list_commands' --detail compact --json | Out-String)
+            $catalog = Convert-PcgUnityReply $catalogText $LASTEXITCODE 'catalog'
+        }
+        if (-not $catalog.success -or -not $catalog.data.commands) { throw 'Unity typed command discovery failed.' }
         $script:PcgCommandNames = @($catalog.data.commands | ForEach-Object { if ($_.command) { $_.command } else { $_.name } })
     }
     if ($script:PcgCommandNames -contains $LegacyName) { return $LegacyName }
     $grouped = @{
         editor_status='editor status'; list_open_scenes='scene list_open'; find_assets='asset find'; console='console get'
         save_scene='scene save'; list_tests='test list'; run_tests='test run'; test_status='test status'; cancel_tests='test cancel'
+        eval='script eval'; recompile='script recompile'
     }[$LegacyName]
     if ($grouped -and $script:PcgCommandNames -contains $grouped) { return $grouped }
     throw "Required typed Pipeline command is unavailable: $LegacyName"
@@ -104,9 +189,9 @@ function Invoke-UnityTool {
     if ($Tool -eq 'assets-refresh') {
         # Pipeline's typed recompile command calls AssetDatabase.Refresh even when
         # no scripts changed. The old MCP server is not part of this project link.
-        $reply = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot recompile --json |
-            Out-String | ConvertFrom-Json)
-        if ($LASTEXITCODE -ne 0 -or -not $reply.success) {
+        $rawReply = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot (Resolve-PcgUnityCommand 'recompile') --json | Out-String)
+        $reply = Convert-PcgUnityReply $rawReply $LASTEXITCODE 'refresh'
+        if (-not $reply.success) {
             throw 'Pipeline AssetDatabase refresh failed.'
         }
         return @{ structured = @{ result = $reply.data.result } }
@@ -139,8 +224,11 @@ function Invoke-UnityTool {
         for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             try {
                 $rawReply = (& unity @cliArgs | Out-String)
-                $candidate = $rawReply | ConvertFrom-Json
-                if ($LASTEXITCODE -eq 0 -and $candidate.success -and $candidate.data.success -ne $false) {
+                $candidate = Convert-PcgUnityReply $rawReply $LASTEXITCODE (@{
+                    'editor-application-get-state'='editor'; 'scene-list-opened'='scenes'
+                    'assets-find'='assets'; 'console-get-logs'='console'
+                }[$Tool])
+                if ($candidate.success) {
                     $reply = $candidate
                     break
                 }
@@ -376,17 +464,18 @@ function Invoke-StreetBuildingPipelineTests {
     $literalPath = $CandidateHda.Replace('\','/') | ConvertTo-Json -Compress
     $contextCode = "UnityEditor.SessionState.SetString(`"PCG.StreetBuilding.ContractHda`", $literalPath); return true;"
     if ($PSVersionTable.PSVersion.Major -lt 7) { $contextCode = $contextCode.Replace('"','\"') }
-    $context = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot eval --code $contextCode --json | Out-String | ConvertFrom-Json)
-    if ($LASTEXITCODE -ne 0 -or -not $context.success) { throw ("Could not select test HDA definition: " + ($context.errors | ConvertTo-Json -Compress)) }
+    $contextText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot (Resolve-PcgUnityCommand 'eval') --code $contextCode --json | Out-String)
+    $context = Convert-PcgUnityReply $contextText $LASTEXITCODE 'eval'
+    if (-not $context.success -or $context.data.result -ne $true) { throw ("Could not select test HDA definition: " + ($context.errors | ConvertTo-Json -Compress)) }
     $assembly = 'PCGBike.StreetBuilding.Tests.Editor'
     # Material-only styles: tests must not stage a rule source or rewrite HEU presets.
 
     # The Test Runner switches scenes. Houdini auto-Cook marks PCG_Building
     # dirty, which otherwise opens a blocking Save/Don't Save dialog. Preserve
     # the on-disk scene, then save the live scene through Pipeline before tests.
-    $open = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot (Resolve-PcgUnityCommand 'list_open_scenes') --json |
-        Out-String | ConvertFrom-Json)
-    if ($LASTEXITCODE -ne 0 -or -not $open.success) {
+    $openText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot (Resolve-PcgUnityCommand 'list_open_scenes') --json | Out-String)
+    $open = Convert-PcgUnityReply $openText $LASTEXITCODE 'scenes'
+    if (-not $open.success) {
         throw 'Cannot inspect open Unity scenes before StreetBuilding tests.'
     }
     $openScenes = if ($open.data.result.PSObject.Properties.Name -contains 'scenes') { @($open.data.result.scenes) } else { @($open.data.result) }
@@ -403,23 +492,23 @@ function Invoke-StreetBuildingPipelineTests {
         $backup = Join-Path $backups ("PCG_Building-{0}-{1}.unity" -f
             (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N').Substring(0, 8))
         Copy-Item -LiteralPath $source -Destination $backup
-        $saved = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot (Resolve-PcgUnityCommand 'save_scene') --path $scene.path --json |
-            Out-String | ConvertFrom-Json)
-        if ($LASTEXITCODE -ne 0 -or -not $saved.success) {
+        $savedText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot (Resolve-PcgUnityCommand 'save_scene') --path $scene.path --json | Out-String)
+        $saved = Convert-PcgUnityReply $savedText $LASTEXITCODE 'save_scene'
+        if (-not $saved.success -or ($saved.data.result.assetPath -and $saved.data.result.assetPath -ne $scene.path)) {
             throw "Failed to save dirty Unity scene before tests; disk backup: $backup"
         }
         Write-Step 'INFO' "Saved dirty PCG_Building before tests; previous disk state: $backup"
     }
-    $clean = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot (Resolve-PcgUnityCommand 'list_open_scenes') --json |
-        Out-String | ConvertFrom-Json)
+    $cleanText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot (Resolve-PcgUnityCommand 'list_open_scenes') --json | Out-String)
+    $clean = Convert-PcgUnityReply $cleanText $LASTEXITCODE 'scenes'
     $cleanScenes = if ($clean.data.result.PSObject.Properties.Name -contains 'scenes') { @($clean.data.result.scenes) } else { @($clean.data.result) }
-    if ($LASTEXITCODE -ne 0 -or -not $clean.success -or
+    if (-not $clean.success -or
         @($cleanScenes | Where-Object { $_.isDirty }).Count -gt 0) {
         throw 'Unity scene remains dirty; refusing to start tests and open a save dialog.'
     }
-    $discovery = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot (Resolve-PcgUnityCommand 'list_tests') --mode editor --json |
-        Out-String | ConvertFrom-Json)
-    if ($LASTEXITCODE -ne 0 -or -not $discovery.success) {
+    $discoveryText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot (Resolve-PcgUnityCommand 'list_tests') --mode editor --json | Out-String)
+    $discovery = Convert-PcgUnityReply $discoveryText $LASTEXITCODE 'tests'
+    if (-not $discovery.success) {
         throw 'StreetBuilding EditMode test discovery failed.'
     }
     $discoveredTests = if ($discovery.data.result.PSObject.Properties.Name -contains 'Tests') {
@@ -431,16 +520,20 @@ function Invoke-StreetBuildingPipelineTests {
     }
     # The Pipeline's synchronous Test Runner can hold the command endpoint
     # across a domain reload. Start its typed asynchronous job and poll status.
+    $resultPath = Join-Path $env:USERPROFILE 'AppData\LocalLow\DefaultCompany\PCG_Bike_Unity\TestResults.xml'
+    $previousResultWriteTime = [IO.File]::GetLastWriteTimeUtc($resultPath)
     $runStartedAt = [DateTime]::UtcNow
     $runCommand = Resolve-PcgUnityCommand 'run_tests'
     $filterOption = if ($runCommand -eq 'test run') { '--filter-type' } else { '--filter_type' }
     $asyncOption = if ($runCommand -eq 'test run') { '--async-tests' } else { '--async_tests' }
-    $reply = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot $runCommand --mode editor `
-        $filterOption assembly --filter $assembly $asyncOption true --timeout 900 --json |
-        Out-String | ConvertFrom-Json)
-    if ($LASTEXITCODE -ne 0 -or -not $reply.success) {
+    $runText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot $runCommand --mode editor `
+        $filterOption assembly --filter $assembly $asyncOption true --timeout 900 --json | Out-String)
+    $reply = Convert-PcgUnityReply $runText $LASTEXITCODE 'test_run'
+    if (-not $reply.success) {
         throw 'StreetBuilding Pipeline EditMode test invocation failed.'
     }
+    $requiresFreshXml = [string]::IsNullOrWhiteSpace($runText)
+    $verifiedXml = $false
     # Each integration case owns a native HARS process; allow startup/teardown
     # time without dropping any existing behavior assertions.
     $deadline = [DateTime]::UtcNow.AddSeconds(900)
@@ -457,9 +550,8 @@ function Invoke-StreetBuildingPipelineTests {
         $pollError = $null
         try {
             $pollText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot --timeout 90 (Resolve-PcgUnityCommand 'test_status') --json | Out-String)
-            $pollExit = $LASTEXITCODE
-            $poll = $pollText | ConvertFrom-Json
-            if ($pollExit -ne 0 -or -not $poll.success -or $poll.data.success -eq $false) { $pollError = $pollText }
+            $poll = Convert-PcgUnityReply $pollText $LASTEXITCODE 'test_status'
+            if (-not $poll.success) { $pollError = $poll.errors -join ' ' }
         }
         catch { $pollError = $_.Exception.Message }
         if ($pollError) {
@@ -473,18 +565,15 @@ function Invoke-StreetBuildingPipelineTests {
             $status = $poll.data.result
             if ($status -is [string]) { $status = $status | ConvertFrom-Json }
         }
-        # Pipeline 0.8 returns the typed result directly; older servers returned
-        # JSON text. Normalize the transport without changing acceptance checks.
-        if ($status.status -in @('running', 'no_tests', 'transport_unavailable') -and
-            [DateTime]::UtcNow -ge $runStartedAt.AddSeconds(20)) {
-            # TestResults.xml is written after the four tests finish. On this
-            # Editor, Pipeline can lose its completion callback across a
-            # domain reload and remain "running" after the XML is final.
-            $resultPath = Join-Path $env:USERPROFILE `
-                'AppData\LocalLow\DefaultCompany\PCG_Bike_Unity\TestResults.xml'
+        # A release can lose its completion callback across a domain reload.
+        # A silent launch also needs XML so a previous completed job cannot pass.
+        $waitingForXml = $status.status -in @('running', 'no_tests', 'transport_unavailable') -or
+            ($requiresFreshXml -and $status.status -eq 'completed')
+        if ($waitingForXml -and [DateTime]::UtcNow -ge $runStartedAt.AddSeconds(20)) {
             if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
                 $file = Get-Item -LiteralPath $resultPath
-                if ($file.LastWriteTimeUtc -ge $runStartedAt.AddSeconds(-2)) {
+                if ($file.LastWriteTimeUtc -gt $previousResultWriteTime -and
+                    $file.LastWriteTimeUtc -ge $runStartedAt.AddSeconds(-2)) {
                     # The writer truncates the file before replacing its XML.
                     # An incomplete read is not a result; keep polling the
                     # typed job and require the same complete acceptance below.
@@ -514,10 +603,14 @@ function Invoke-StreetBuildingPipelineTests {
                         @($cases | Where-Object { $_.GetAttribute('result') -ne 'Passed' }).Count -eq 0 -and
                         (($actual -join '|') -eq ($expected -join '|'))
                     if ($allPassed) {
+                        if ($status.status -eq 'completed') {
+                            $verifiedXml = $true
+                            break
+                        }
                         if ($status.status -eq 'running') {
-                            $cancelled = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot --timeout 90 (Resolve-PcgUnityCommand 'cancel_tests') --json |
-                                Out-String | ConvertFrom-Json)
-                            if ($LASTEXITCODE -ne 0 -or -not $cancelled.success) {
+                            $cancelText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot --timeout 90 (Resolve-PcgUnityCommand 'cancel_tests') --json | Out-String)
+                            $cancelled = Convert-PcgUnityReply $cancelText $LASTEXITCODE 'test_cancel'
+                            if (-not $cancelled.success) {
                                 throw 'Pipeline result collector remained running and could not be reset.'
                             }
                         }
@@ -530,9 +623,12 @@ function Invoke-StreetBuildingPipelineTests {
         if ($transportFailures -ge 3) {
             throw "StreetBuilding Pipeline EditMode test status failed after 3 read-only attempts: $pollError"
         }
-    } while ($status.status -in @('running', 'no_tests', 'transport_unavailable') -and [DateTime]::UtcNow -lt $deadline)
+    } while ($waitingForXml -and [DateTime]::UtcNow -lt $deadline)
     if ($status.status -ne 'completed') {
         throw "StreetBuilding Pipeline EditMode tests ended with status '$($status.status)'."
+    }
+    if ($requiresFreshXml -and -not $verifiedXml) {
+        throw 'StreetBuilding Pipeline silent test run has no fresh XML with the exact passing contracts.'
     }
     $summary = $status.summary
     if ($summary.total -ne $tests.Count -or $summary.passed -ne $tests.Count -or

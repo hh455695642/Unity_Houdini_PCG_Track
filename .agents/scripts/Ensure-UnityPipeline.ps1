@@ -53,9 +53,19 @@ function Invoke-UnityJson {
         [switch]$AllowFailure
     )
 
-    $output = @(& $script:UnityCli.Source @Arguments 2>&1)
-    $exitCode = $LASTEXITCODE
-    if ($exitCode -ne 0 -and -not $AllowFailure) {
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        # Windows PowerShell promotes redirected native stderr to a terminating
+        # error under Stop. Read the actual exit code so optional probes can fall back.
+        $ErrorActionPreference = 'Continue'
+        $output = @(& $script:UnityCli.Source @Arguments 2>&1)
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+    if ($exitCode -ne 0) {
+        if ($AllowFailure) { return $null }
         $text = ($output | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
         throw "$Operation failed with exit code $exitCode. Output: $text"
     }
@@ -87,11 +97,19 @@ function Find-ProjectInstance {
     return @($PipelineList.data.instances) |
         Where-Object {
             $_.projectPath -and
+            (-not $_.role -or $_.role -eq 'main') -and
             (Get-NormalizedPath $_.projectPath).Equals(
                 $NormalizedProjectPath,
                 [System.StringComparison]::OrdinalIgnoreCase)
         } |
         Select-Object -First 1
+}
+
+function Get-UnityPipelineList {
+    param([switch]$AllowFailure)
+
+    $arguments = @('pipeline', $script:PipelineListCommand, '--format', 'json', '--non-interactive')
+    Invoke-UnityJson -Arguments $arguments -Operation "unity pipeline $script:PipelineListCommand" -AllowFailure:$AllowFailure
 }
 
 function Get-ProjectUnityEditorProcess {
@@ -176,9 +194,13 @@ if ($cliVersionExitCode -ne 0) {
 }
 $cliVersion = ($cliVersionOutput | Select-Object -First 1).ToString().Trim()
 
-$pipelineList = Invoke-UnityJson -Arguments @(
-    'pipeline', 'list', '--format', 'json', '--non-interactive'
-) -Operation 'unity pipeline list'
+$script:PipelineListCommand = 'editors'
+$pipelineList = Get-UnityPipelineList -AllowFailure
+if (-not $pipelineList -or -not $pipelineList.success) {
+    # CLI 1.1 renamed this command, keeping the same editor inventory.
+    $script:PipelineListCommand = 'list'
+    $pipelineList = Get-UnityPipelineList
+}
 $instance = Find-ProjectInstance -PipelineList $pipelineList -NormalizedProjectPath $resolvedProjectPath
 
 $editorProcess = Get-ProjectUnityEditorProcess -NormalizedProjectPath $resolvedProjectPath
@@ -210,9 +232,7 @@ $editorStatusCommand = $null
 
 while ([DateTime]::UtcNow -lt $deadline) {
     $editorProcess = Get-ProjectUnityEditorProcess -NormalizedProjectPath $resolvedProjectPath
-    $pipelineList = Invoke-UnityJson -Arguments @(
-        'pipeline', 'list', '--format', 'json', '--non-interactive'
-    ) -Operation 'unity pipeline list' -AllowFailure
+    $pipelineList = Get-UnityPipelineList -AllowFailure
 
     if ($pipelineList) {
         $instance = Find-ProjectInstance -PipelineList $pipelineList -NormalizedProjectPath $resolvedProjectPath
@@ -220,12 +240,23 @@ while ([DateTime]::UtcNow -lt $deadline) {
             $lastPipelineSummary = $instance
         }
 
-        if ($editorProcess -and $instance -and $instance.isRunning -and $instance.hasPipelinePackage -and $instance.pipelineServer.isReachable) {
+        $instanceMatchesProcess = $editorProcess -and $instance -and
+            (-not $instance.pid -or $instance.pid -eq $editorProcess.ProcessId)
+        if ($instanceMatchesProcess -and $instance.isRunning -and $instance.hasPipelinePackage -and $instance.pipelineServer.isReachable) {
             if (-not $editorStatusCommand) {
-                # Pipeline 0.9 groups typed commands; 0.8 used editor_status.
-                $catalog = Invoke-UnityJson -Arguments @('command', '--project-path', $resolvedProjectPath,
-                    '--caller', 'plugin', '--skill', 'unity-cli', '--format', 'json') -Operation 'Unity command discovery' -AllowFailure
-                $commandNames = @($catalog.data.commands | ForEach-Object { if ($_.command) { $_.command } else { $_.name } })
+                # The CLI 1.1 bare listing reports only command group counts.
+                $catalogArguments = @('command', '--project-path', $resolvedProjectPath,
+                    '--caller', 'plugin', '--skill', 'unity-cli', '--format', 'json')
+                $flatCatalogArguments = $catalogArguments + @('pipeline list_commands', '--detail', 'compact')
+                $catalog = Invoke-UnityJson -Arguments $flatCatalogArguments -Operation 'Unity command discovery' -AllowFailure
+                $commands = if ($catalog.commands) { $catalog.commands }
+                    elseif ($catalog.data.result.commands) { $catalog.data.result.commands }
+                    else { $catalog.data.commands }
+                if (-not $commands) {
+                    $catalog = Invoke-UnityJson -Arguments $catalogArguments -Operation 'Unity command discovery' -AllowFailure
+                    $commands = $catalog.data.commands
+                }
+                $commandNames = @($commands | ForEach-Object { if ($_.command) { $_.command } else { $_.name } })
                 if ($commandNames -contains 'editor status') { $editorStatusCommand = 'editor status' }
                 elseif ($commandNames -contains 'editor_status') { $editorStatusCommand = 'editor_status' }
             }
@@ -240,22 +271,25 @@ while ([DateTime]::UtcNow -lt $deadline) {
                 $(if ($editorStatusCommand) { $editorStatusCommand } else { 'editor_status' })
             ) -Operation 'unity command editor_status' -AllowFailure
 
-            if ($lastEditorStatus -and $lastEditorStatus.success) {
+            if ($lastEditorStatus -and
+                ($lastEditorStatus.success -or
+                    ($lastEditorStatus.PSObject.Properties.Name -notcontains 'success' -and
+                        $lastEditorStatus.projectPath -and $lastEditorStatus.unityVersion))) {
                 $statusData = if ($lastEditorStatus.data.result) {
                     $lastEditorStatus.data.result
                 }
                 elseif ($lastEditorStatus.data) {
                     $lastEditorStatus.data
                 }
-                else {
-                    $lastEditorStatus.result
-                }
+                elseif ($lastEditorStatus.result) { $lastEditorStatus.result }
+                else { $lastEditorStatus }
                 $reportedPath = if ($statusData.projectPath) { Get-NormalizedPath $statusData.projectPath } else { $null }
                 $pathMatches = $reportedPath -and $reportedPath.Equals(
                     $resolvedProjectPath,
                     [System.StringComparison]::OrdinalIgnoreCase)
                 $versionMatches = $statusData.unityVersion -eq $expectedUnityVersion
                 $ready = $statusData.status -eq 'ready' -and
+                    (-not $statusData.role -or $statusData.role -eq 'main') -and
                     -not $statusData.compiling -and
                     -not $statusData.domainReloadInProgress
 
@@ -276,7 +310,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
             }
         }
 
-        if ($editorProcess -and $instance -and $instance.isRunning -and $instance.hasPipelinePackage -and -not $instance.pipelineServer.isReachable) {
+        if ($instanceMatchesProcess -and $instance.isRunning -and $instance.hasPipelinePackage -and -not $instance.pipelineServer.isReachable) {
             $waitedSeconds = ([DateTime]::UtcNow - $startedWaitingAt).TotalSeconds
 
             if (-not $assetRefreshAttempted -and $waitedSeconds -ge 10) {

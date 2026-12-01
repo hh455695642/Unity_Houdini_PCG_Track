@@ -23,6 +23,9 @@ namespace PCGBike.Editor.Buildings
             ["l_notch_width_cells"]="缺口宽度（格）", ["l_notch_depth_cells"]="缺口进深（格）", ["l_notch_side"]="缺口方向",
             ["l_notch_units"]="缺口单位", ["l_notch_width"]="兼容缺口宽度", ["l_notch_depth"]="兼容缺口进深",
             ["floor_count"]="楼层数", ["rear_facade_mode"]="后立面", ["ground_floor_use"]="首层用途",
+            [StreetBuildingGenerationPolicy.ArcadeModeParameter]="首层形式",
+            [StreetBuildingGenerationPolicy.ArcadeDepthParameter]="骑楼店面退深（米）",
+            [StreetBuildingGenerationPolicy.ArcadeFrontageParameter]="骑楼临街范围",
             ["residential_door_enabled"]="住宅入户门", ["ground_quantity_mode"]="商业门数量模式",
             ["entrance_count_min"]="商业门随机最小值", ["entrance_count_max"]="商业门数量／范围上限",
             ["shopfront_control"]="橱窗控制", ["shopfront_quantity_mode"]="橱窗数量模式", ["shopfront_count"]="橱窗数量",
@@ -126,6 +129,9 @@ namespace PCGBike.Editor.Buildings
             }
             int.TryParse(v,out int i);
             if(name=="ground_floor_use")return Pick(new[]{"随机","住宅","商业"},i);
+            if(name==StreetBuildingGenerationPolicy.ArcadeModeParameter)return Pick(new[]{"普通","骑楼"},i);
+            if(name==StreetBuildingGenerationPolicy.ArcadeFrontageParameter)return Pick(new[]{"主临街面","主临街面与次临街面"},i);
+            if(name==StreetBuildingGenerationPolicy.ArcadeDepthParameter)return v+" 米";
             if(name=="roof_props_layout_mode")return Pick(new[]{"原概率散布","按设备类型计数"},i);
             if(name=="roof_prop_position_mode")return Pick(new[]{"兼容固定扫描","按建筑种子分布"},i);
             if(name is "water_tower_count_mode" or "chimney_count_mode")return Pick(new[]{"固定值","随机范围"},i);
@@ -156,6 +162,8 @@ namespace PCGBike.Editor.Buildings
         }
         private static string BaseScope(Dictionary<string,string>d,string name,string area)
         {
+            if(name.StartsWith("ground_arcade",StringComparison.Ordinal))
+                return I(d,StreetBuildingGenerationPolicy.ArcadeFrontageParameter)==0 ? "首层主临街面" : "首层主临街面与次临街面";
             if(name.StartsWith("wall_lamp_",StringComparison.Ordinal))return "整栋首层；按盏计数";
             if(name.StartsWith("balcony_",StringComparison.Ordinal))return "整栋标准层；按完整阳台套数计数";
             if(name.StartsWith("water_tower_count",StringComparison.Ordinal)||name.StartsWith("chimney_count",StringComparison.Ordinal))return "整栋屋顶；完整设备数量";
@@ -173,6 +181,8 @@ namespace PCGBike.Editor.Buildings
         }
         private static bool Active(Dictionary<string,string>d,string n)
         {
+            if(n is StreetBuildingGenerationPolicy.ArcadeDepthParameter or StreetBuildingGenerationPolicy.ArcadeFrontageParameter)
+                return StreetBuildingGenerationPolicy.CanSampleField(n,key=>I(d,key));
             if(n.StartsWith("wall_lamp_",StringComparison.Ordinal)||n.StartsWith("balcony_",StringComparison.Ordinal))
                 return n is "balcony_floor_start" or "balcony_floor_end"
                     ? I(d,"attachments_enabled")!=0&&I(d,"balcony_enabled")!=0

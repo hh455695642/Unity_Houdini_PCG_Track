@@ -15,6 +15,12 @@ namespace PCGBike.Editor.Buildings
         internal const string SequenceParameter = "generation_sequence";
         internal const string FacesKey = "@shopfront_faces";
         internal const string LegacyBalconyDoorCount = "balcony_door_count";
+        internal const string ArcadeModeParameter = "ground_arcade";
+        internal const string ArcadeDepthParameter = "ground_arcade_depth";
+        internal const string ArcadeFrontageParameter = "ground_arcade_frontage";
+        internal const float ArcadeMinDepth = 1.5f, ArcadeMaxDepth = 6f;
+        internal const int ArcadeMinCells = 1, ArcadeMaxCells = 2;
+        internal const string ArcadeCellsUnit = "cells";
 
         // 附件输入与诊断分类。生成范围仍只保存在 HDA 实例 policy；不能用此集合禁止抽样。
         internal static readonly HashSet<string> ReferenceFields = new(StringComparer.Ordinal)
@@ -75,6 +81,7 @@ namespace PCGBike.Editor.Buildings
         internal static bool CanSampleField(string name, Func<string, int> read)
         {
             if (name == LegacyBalconyDoorCount || IsDirectField(name) || IsRoofQuantityTransport(name)) return false;
+            if (name is ArcadeDepthParameter or ArcadeFrontageParameter) return read(ArcadeModeParameter) == 1;
             if (name is "wall_lamp_enabled" or "balcony_enabled") return read("attachments_enabled") != 0;
             if (name.StartsWith("wall_lamp_", StringComparison.Ordinal))
                 return read("attachments_enabled") != 0 && read("wall_lamp_enabled") != 0;
@@ -88,7 +95,7 @@ namespace PCGBike.Editor.Buildings
                 || name == "attachments_enabled" || read("attachments_enabled") != 0;
         }
 
-        private static int ChoicePriority(Rule rule) => rule.name is "attachments_enabled" or "roof_enabled" ? 0
+        private static int ChoicePriority(Rule rule) => rule.name is "attachments_enabled" or "roof_enabled" or ArcadeModeParameter ? 0
             : rule.name is "roof_props_layout_mode" or "fire_escape_layout_mode" or "drainpipe_enabled"
                 or "wall_lamp_enabled" or "balcony_enabled" ? 1 : 2;
 
@@ -97,6 +104,7 @@ namespace PCGBike.Editor.Buildings
         {
             public string name;
             public string kind; // number, choice, quantity, faces, attachment_faces
+            public string unit; // Existing arcade depth rows with no unit store metres.
             public float min, max;
             public int mask;
         }
@@ -185,6 +193,33 @@ namespace PCGBike.Editor.Buildings
             return low == high ? low : (float)(low + RandomFor(sequence, name).NextDouble() * (high - low));
         }
 
+        internal static void ValidateArcadeDepthRange(float low, float high)
+        {
+            if (!float.IsFinite(low) || !float.IsFinite(high) || low < ArcadeMinDepth || high > ArcadeMaxDepth || low > high)
+                throw new InvalidOperationException(FormattableString.Invariant(
+                    $"骑楼店面退深（米）的区间 {low:0.###}～{high:0.###} 无效。请输入 {ArcadeMinDepth:0.##}～{ArcadeMaxDepth:0.##} 米内的正序端点。原请求已保留。"));
+        }
+
+        internal static Rule ArcadeDepthCells(float low, float high)
+        {
+            int min = StreetBuildingRandom.Integral(low, ArcadeDepthParameter);
+            int max = StreetBuildingRandom.Integral(high, ArcadeDepthParameter);
+            if (min < ArcadeMinCells || max > ArcadeMaxCells || min > max)
+                throw new InvalidOperationException("骑楼店面退深须为 1～2 格内的正序整数区间。原请求已保留。");
+            return new Rule { name = ArcadeDepthParameter, kind = "number", unit = ArcadeCellsUnit, min = min, max = max };
+        }
+
+        private static void SampleArcadeDepthCells(HEU_HoudiniAsset asset, Rule rule, float cellWidth, Func<int, int, int> sample)
+        {
+            if (!float.IsFinite(cellWidth) || cellWidth <= 0)
+                throw new InvalidOperationException("骑楼店面退深无法换算。当前素材格宽不可用。");
+            var range = ArcadeDepthCells(rule.min, rule.max);
+            // Validate the entire request before choosing one endpoint for this building.
+            ValidateArcadeDepthRange(range.min * cellWidth, range.max * cellWidth);
+            float metres = sample((int)range.min, (int)range.max) * cellWidth;
+            StreetBuildingInstanceParameters.SetFloat(asset, ArcadeDepthParameter, metres);
+        }
+
         private static int Pick(int mask, int sequence, string name)
         {
             var options = Enumerable.Range(0, 30).Where(i => (mask & (1 << i)) != 0).ToArray();
@@ -225,7 +260,7 @@ namespace PCGBike.Editor.Buildings
             float current = floating ? Float(asset, name) : Int(asset, name);
             if (name == "building_width" || name == "building_depth")
             {
-                float cellWidth = asset.GetComponentInParent<PCGBike.Buildings.StreetBuildingAuthoring>()?.ResolveStyle()?.CellWidth ?? 0;
+                float cellWidth = asset.GetComponentInParent<PCGBike.Buildings.StreetBuildingAuthoring>(true)?.ResolveStyle()?.CellWidth ?? 0;
                 if (cellWidth > 0) current = Mathf.Max(2, Mathf.RoundToInt(current / cellWidth));
             }
             Add(data, new Rule { name = name, kind = "number", min = current, max = current });
@@ -286,6 +321,9 @@ namespace PCGBike.Editor.Buildings
             AddChoice(data, asset, "l_notch_side", new[] { 0, 1, 2, 3 });
             AddChoice(data, asset, "rear_facade_mode", new[] { 0, 2 });
             AddChoice(data, asset, "ground_floor_use", new[] { 1, 2 });
+            AddChoice(data, asset, ArcadeModeParameter, Values(ArcadeModeParameter));
+            AddChoice(data, asset, ArcadeFrontageParameter, Values(ArcadeFrontageParameter));
+            AddNumber(data, asset, ArcadeDepthParameter, true);
             AddChoice(data, asset, "shopfront_control", new[] { 0, 1 });
             AddChoice(data, asset, "ground_rhythm", new[] { 0, 1, 3, 4 });
             AddChoice(data, asset, "facade_rhythm", new[] { 0, 1, 3, 4 });
@@ -347,13 +385,23 @@ namespace PCGBike.Editor.Buildings
                 if (rule.kind == "number")
                 {
                     if (!StreetBuildingInstanceParameters.Exists(asset, rule.name)) continue;
+                    if (rule.name == ArcadeDepthParameter)
+                    {
+                        if (rule.unit == ArcadeCellsUnit)
+                        {
+                            float cellWidth = asset.GetComponentInParent<PCGBike.Buildings.StreetBuildingAuthoring>(true)?.ResolveStyle()?.CellWidth ?? 0;
+                            SampleArcadeDepthCells(asset, rule, cellWidth, (min, max) => DrawInteger(min, max, sequence, rule.name));
+                            continue;
+                        }
+                        ValidateArcadeDepthRange(rule.min, rule.max);
+                    }
                     bool floating = StreetBuildingInstanceParameters.Info(asset, rule.name).type == HAPI_ParmType.HAPI_PARMTYPE_FLOAT;
                     if (floating)
                     {
                         float value = DrawFraction(rule.min, rule.max, sequence, rule.name);
                         if (rule.name == "building_width" || rule.name == "building_depth")
                         {
-                            float cellWidth = asset.GetComponentInParent<PCGBike.Buildings.StreetBuildingAuthoring>()?.ResolveStyle()?.CellWidth ?? 0;
+                            float cellWidth = asset.GetComponentInParent<PCGBike.Buildings.StreetBuildingAuthoring>(true)?.ResolveStyle()?.CellWidth ?? 0;
                             if (cellWidth <= 0) throw new InvalidOperationException("素材格宽不可用。");
                             value = Mathf.RoundToInt(value) * cellWidth;
                         }
@@ -421,7 +469,7 @@ namespace PCGBike.Editor.Buildings
                 if (values == null || !StreetBuildingInstanceParameters.Exists(asset, r.name)) continue;
                 StreetBuildingInstanceParameters.SetInt(asset, r.name, values[StreetBuildingRandom.Pick(context, r.name, r.mask, values.Length)]);
             }
-            float cellWidth = asset.GetComponentInParent<PCGBike.Buildings.StreetBuildingAuthoring>()?.ResolveStyle()?.CellWidth ?? 0;
+            float cellWidth = asset.GetComponentInParent<PCGBike.Buildings.StreetBuildingAuthoring>(true)?.ResolveStyle()?.CellWidth ?? 0;
             if (!float.IsFinite(cellWidth) || cellWidth <= 0) throw new InvalidOperationException("素材格宽不可用。");
             bool external = Int(asset, "site_source_auto", 1) != 0
                 ? asset.GetInputNodeByIndex(0)?.GetConnectedInputCount() > 0 : Int(asset, "site_source") == 1;
@@ -439,6 +487,15 @@ namespace PCGBike.Editor.Buildings
                 if ((r.name.StartsWith("roof_props_", StringComparison.Ordinal) && Int(asset, "roof_enabled") == 0)
                     || (StreetBuildingRandom.ForField(r.name) == StreetBuildingRandom.Group.Attachments && Int(asset, "attachments_enabled") == 0)) continue;
                 int key = context.Key( StreetBuildingRandom.ForField(r.name), r.name);
+                if (r.name == ArcadeDepthParameter)
+                {
+                    if (r.unit == ArcadeCellsUnit)
+                    {
+                        SampleArcadeDepthCells(asset, r, cellWidth, (min, max) => StreetBuildingRandom.Integer(min, max, key));
+                        continue;
+                    }
+                    ValidateArcadeDepthRange(r.min, r.max);
+                }
                 bool floating = StreetBuildingInstanceParameters.Info(asset, r.name).type == HAPI_ParmType.HAPI_PARMTYPE_FLOAT;
                 if (floating) StreetBuildingInstanceParameters.SetFloat(asset, r.name, StreetBuildingRandom.Fraction(r.min, r.max, key));
                 else
@@ -562,6 +619,7 @@ namespace PCGBike.Editor.Buildings
 
         internal static int[] Values(string name)
         {
+            if (name is ArcadeModeParameter or ArcadeFrontageParameter) return new[] { 0, 1 };
             if (name == "massing_shape" || name == "shopfront_control" || name == "ground_attachment_placement"
                 || name == "residential_door_enabled" || name == "roof_enabled" || name == "parapet_enabled"
                 || name == "architectural_trim_enabled" || name == "corner_building" || name == "attachments_enabled"

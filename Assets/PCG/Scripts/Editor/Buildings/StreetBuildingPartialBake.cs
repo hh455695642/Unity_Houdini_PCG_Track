@@ -34,7 +34,7 @@ namespace PCGBike.Editor.Buildings
         private static void BeforeBake(HEU_PreAssetEventData data)
         {
             if (data.AssetType != HEU_AssetEventType.BAKE_NEW && data.AssetType != HEU_AssetEventType.BAKE_UPDATE) return;
-            var authoring = data.Asset.GetComponentInParent<StreetBuildingAuthoring>();
+            var authoring = data.Asset.GetComponentInParent<StreetBuildingAuthoring>(true);
             if (authoring != null) EnsureCanBake(authoring);
         }
 
