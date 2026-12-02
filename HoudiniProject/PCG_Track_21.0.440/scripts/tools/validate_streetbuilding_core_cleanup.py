@@ -13,7 +13,7 @@ STAGES = {
         'IN_MODULE_LIBRARY', 'INTERNAL_TEST_PARCEL', 'SELECT_SITE_SOURCE', 'CANONICALIZE_PARCELS'],
     '10_RULES_AND_CATALOG': ['RESOLVE_FRONTAGES', 'PARSE_GENERATION_RULES', 'PARSE_UNITY_INSTANCE_CATALOG'],
     '20_FACADE_CAPACITY': ['BUILD_FACADE_CELLS', 'PLAN_GROUND_ARCADE',
-        'FIT_GROUND_ARCADE_CELLS', 'ALLOCATE_FACADE_CAPACITY'],
+        'FIT_GROUND_ARCADE_CELLS', 'ALLOCATE_FACADE_CAPACITY', 'RESOLVE_SETBACK'],
     '30_FACADE_SELECTION': ['SELECT_FACADE_VARIANTS', 'SELECT_FACADE_MODULES'],
     '40_BUILDING_INSTANCES': ['DIRECT_UNITY_INSTANCE_FACADE', 'BUILD_DIRECT_SIDE_REAR_INSTANCES',
         'BUILD_DIRECT_ROOF_INSTANCES', 'BUILD_DIRECT_ROOF_EDGE_INSTANCES',
@@ -24,7 +24,8 @@ STAGES = {
         'PLAN_TYPED_ROOF_PROPS', 'ASSEMBLE_CONTINUOUS_ATTACHMENTS',
         'VALIDATE_REFERENCE_ATTACHMENTS', 'ATTACHMENT_DIAGNOSTICS', 'PLAN_STYLE3_ATTACHMENTS'],
     '60_PROXY_MODEL': ['RESOLVE_MASSING', 'RESOLVE_FACADE_GRAMMAR', 'VALIDATE_MODULE_LIBRARY',
-        'BUILD_LOD0', 'NORMAL_LOD0'],
+        'BUILD_LOD0', 'NORMAL_LOD0', 'BUILD_SETBACK_ENVELOPE', 'MERGE_SETBACK_COLLISION',
+        'SELECT_SETBACK_PROXY', 'BUILD_SETBACK_COLLISION'],
     '70_UNITY_CONTRACT': ['MERGE_DIRECT_BUILDING_INSTANCES', 'FILTER_REAL_INSTANCES', 'COMMIT_STYLE3_BALCONY_PAIRS',
         'VALIDATE_DIRECT_BUILDING_INSTANCES', 'VALIDATE_DIRECT_DETAIL_INSTANCES',
         'PREVIEW_MISSING_MODULES', 'BUILD_METADATA', 'METADATA_ATTACHMENT_INPUTS', 'LOD0_MODULE_SOURCE_SWITCH', 'DETAIL_MODULE_SOURCE_SWITCH',
@@ -36,6 +37,7 @@ STAGES = {
         'OUT_GROUND_ARCADE_STRUCTURE'],
 }
 RETIRED = ('BUILD_LOD1', 'NORMAL_LOD1', 'BUILD_LOD2', 'NORMAL_LOD2',
+           'BUILD_SETBACK_LOD1', 'BUILD_SETBACK_LOD2',
            'BUILD_COLLISION', 'GRAYBOX_MODULE_LIBRARY', 'BUILD_GROUND_ARCADE_STRUCTURE')
 EMPTY_OUTPUTS = ('OUT_BUILDING_LOD1', 'OUT_BUILDING_LOD2', 'OUT_GROUND_ARCADE_STRUCTURE')
 OUTPUTS = tuple(STAGES['80_OUTPUT_VALIDATE'])
@@ -74,7 +76,8 @@ def validate_core_cleanup(asset):
     for name in RETIRED:
         require(c.node(name) is None, 'Retired builder remains: ' + name)
     for name in EMPTY_OUTPUTS:
-        require(c.node(name).input(0) == c.node('EMPTY_GEOMETRY'), 'Retired output is not empty: ' + name)
+        require(c.node(name).inputs() == (c.node('EMPTY_GEOMETRY'),),
+                'Retired output is not an empty compatibility port: ' + name)
     require(asset.parmTemplateGroup().find('lod_outputs_enabled').isHidden(), 'Retired LOD toggle is visible')
     require(asset.type().definition().parmTemplateGroup().find('lod_outputs_enabled').isHidden(),
             'Definition did not preserve hidden LOD compatibility field')
@@ -85,6 +88,7 @@ def validate_core_cleanup(asset):
     try:
         for source in (0, 1):
             configure(a, STYLE_CATALOG, module_source=source)
+            a.parm('lod_outputs_enabled').set(0)
             before = {name: signature(geometry(a, name)) for name in OUTPUTS}
             a.parm('lod_outputs_enabled').set(1)
             require({name: signature(geometry(a, name)) for name in OUTPUTS} == before,

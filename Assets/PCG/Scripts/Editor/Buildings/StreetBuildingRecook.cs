@@ -126,7 +126,9 @@ namespace PCGBike.Editor.Buildings
                     int sequence = randomGroup == StreetBuildingRandom.Group.Replay ? previousSequence : previousSequence + 1;
                     if (StreetBuildingRandom.Enabled(asset)) StreetBuildingRandom.Advance(asset, randomGroup);
                     else if (randomGroup != StreetBuildingRandom.Group.All) throw new InvalidOperationException("分组重抽与复现需要显式启用随机算法 V2。");
-                    StreetBuildingGenerationPolicy.SampleInto(asset, policy, sequence);
+                    bool sampleSetback = randomGroup is StreetBuildingRandom.Group.All or StreetBuildingRandom.Group.Massing or StreetBuildingRandom.Group.Replay;
+                    StreetBuildingGenerationPolicy.SampleExplicitInto(asset, policy, sequence, sampleSetback);
+                    StreetBuildingPanelState.Get(author).SetbackGenerated = sampleSetback;
                     StreetBuildingInstanceParameters.SavePreset(asset);
                     if (StreetBuildingRandom.Enabled(asset)) Undo.FlushUndoRecordObjects();
                 }

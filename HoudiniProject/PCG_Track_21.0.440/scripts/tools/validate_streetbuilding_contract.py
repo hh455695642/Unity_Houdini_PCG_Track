@@ -494,6 +494,10 @@ def assert_interface(asset: hou.Node, contract: dict[str, Any]) -> None:
             "Floor Count must be strictly limited to 12")
     require("massing_shape == rectangle" in str(group.find("l_notch_width").conditionals()),
             "L-notch controls must be conditional")
+    from streetbuilding_setback_interface import validate as validate_setback_interface
+    validate_setback_interface(group)
+    require(asset.evalParm("setback_mode") == 0 and not asset.evalParm("setback_use_policy"),
+            "New instances must retain the original massing by default")
 
 
 def assert_network(asset: hou.Node, contract: dict[str, Any]) -> None:
@@ -580,10 +584,21 @@ def assert_network(asset: hou.Node, contract: dict[str, Any]) -> None:
     require(core.node("OUT_DETAIL_INSTANCES").input(0) == arcade_instances,
             "Detail output wiring failed")
     empty = core.node("EMPTY_GEOMETRY")
-    for name in ("OUT_BUILDING_LOD1", "OUT_BUILDING_LOD2"):
-        require(node(asset, name).input(0) == empty, f"{name} must remain empty")
-    require(node(asset, "OUT_BUILDING_COLLISION").input(0) == core.node("BUILD_GROUND_ARCADE_COLLISION"),
-            "Arcade collision must remain an independent native output")
+    envelope = core.node("BUILD_SETBACK_ENVELOPE")
+    for lod in (1, 2):
+        require(core.node(f"BUILD_SETBACK_LOD{lod}") is None
+                and node(asset, f"OUT_BUILDING_LOD{lod}").inputs() == (empty,),
+                f"Retired visual LOD{lod} must remain an empty compatibility port")
+    collision = core.node("MERGE_SETBACK_COLLISION")
+    setback_collision = core.node("BUILD_SETBACK_COLLISION")
+    require(node(asset, "OUT_BUILDING_COLLISION").input(0) == collision
+            and set(collision.inputs()) == {core.node("BUILD_GROUND_ARCADE_COLLISION"), setback_collision}
+            and setback_collision.input(0) == envelope,
+            "Setback shell and independent arcade collision must meet at the native collision output")
+    proxy = core.node("SELECT_SETBACK_PROXY")
+    require(core.node("LOD0_MODULE_SOURCE_SWITCH").input(0) == proxy
+            and proxy.inputs() == (core.node("NORMAL_LOD0"), envelope),
+            "Setback proxy must select the authored shell only when a cut is active")
     require(node(asset, "OUT_GROUND_ARCADE_STRUCTURE").input(0) == empty and
             core.node("BUILD_GROUND_ARCADE_STRUCTURE") is None,
             "Arcade structure output is an empty compatibility socket")
@@ -2363,6 +2378,7 @@ def validate(hda: Path, hip: Path, contract_path: Path) -> dict[str, Any]:
                      "StreetBuilding.Roof.CapacityRetainsRequest", "StreetBuilding.Roof.SourceBoundsAndReservations",
                      "StreetBuilding.Roof.InstanceDefaults", "StreetBuilding.Roof.GroupNamespace",
                      "StreetBuilding.Roof.V2AttachmentRedraw", "StreetBuilding.Roof.HalfBayCornerContinuity"})
+    expected.update({"StreetBuilding.Setback.Geometry", "StreetBuilding.Setback.InstanceReplayAndDiagnostics"})
     require(expected.issubset(contract["contract_ids"]), "Cumulative behavior IDs are missing")
     hou.hipFile.clear(suppress_save_prompt=True)
     hou.hipFile.load(str(hip), suppress_save_prompt=True, ignore_load_warnings=False)
@@ -2420,7 +2436,9 @@ def validate(hda: Path, hip: Path, contract_path: Path) -> dict[str, Any]:
     roof_placement = assert_roof_placement(fresh, configure, geometry, STYLE_CATALOG)
     from validate_streetbuilding_style3 import run_style3_contract
     style3_attachments = run_style3_contract(fresh)
-    return {"ground_arcade": arcade, "arcade_palette": arcade_palette, "style3_attachments": style3_attachments, "pipe_placement": pipe_placement, "random_v2": random_v2, "attachment_diagnostics": attachment_diagnostics, "reference_attachments": reference_attachments, "roof_placement": roof_placement, "trim_missing": trim_missing, "ground_corner": ground_corner, "trim_endpoints": trim_endpoints, "core_cleanup": core_cleanup, "maintenance": maintenance, "instance_rules": instance_rules, "facade_modes": validate_facade_modes(fresh), "parameters": validate_parameters(fresh), "notches": validate_notches(fresh), "status": "PASS", "asset_type": fresh.type().name(), "instance": fresh.path(),
+    from validate_streetbuilding_setback import validate_setback
+    setback = validate_setback(fresh)
+    return {"setback": setback, "ground_arcade": arcade, "arcade_palette": arcade_palette, "style3_attachments": style3_attachments, "pipe_placement": pipe_placement, "random_v2": random_v2, "attachment_diagnostics": attachment_diagnostics, "reference_attachments": reference_attachments, "roof_placement": roof_placement, "trim_missing": trim_missing, "ground_corner": ground_corner, "trim_endpoints": trim_endpoints, "core_cleanup": core_cleanup, "maintenance": maintenance, "instance_rules": instance_rules, "facade_modes": validate_facade_modes(fresh), "parameters": validate_parameters(fresh), "notches": validate_notches(fresh), "status": "PASS", "asset_type": fresh.type().name(), "instance": fresh.path(),
             "locked": not fresh.isEditable(), "internal_proxy": assert_internal(fresh),
             "prefab_filename_variant": assert_prefab_filename_variant(fresh),
             "versionless_full_envelope": assert_full_envelope(fresh),
@@ -2534,6 +2552,8 @@ def _sb_export_candidate(path):
     if asset.parm('ground_arcade') is not None:
         from patch_streetbuilding_arcade import promote_arcade
         templates = promote_arcade(templates, asset)
+    from streetbuilding_setback_interface import promote as promote_setback
+    templates = promote_setback(templates, asset)
     candidate_hda = candidate / 'StreetBuilding.hda'
     candidate_hip = candidate / 'StreetBuilding.hip'
     definition.copyToHDAFile(str(candidate_hda))

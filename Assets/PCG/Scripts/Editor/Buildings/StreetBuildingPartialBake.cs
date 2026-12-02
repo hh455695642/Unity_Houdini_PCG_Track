@@ -48,6 +48,7 @@ namespace PCGBike.Editor.Buildings
             if (asset != null) StreetBuildingPipeBake.Attach(asset);
             if (asset == null || asset.LastCookResult != HEU_AssetCookResultWrapper.SUCCESS)
                 throw new InvalidOperationException("请先成功应用风格并 Cook，再执行 Bake。");
+            EnsureSetbackCanBake(asset, authoring);
             if (StreetBuildingRandom.Enabled(asset))
             {
                 StreetBuildingPanelState.Observe(authoring);
@@ -72,13 +73,31 @@ namespace PCGBike.Editor.Buildings
             EnsureStyle3CanBake(asset, authoring);
         }
 
+        private static void EnsureSetbackCanBake(HEU_HoudiniAsset asset, StreetBuildingAuthoring authoring)
+        {
+            var state = StreetBuildingPanelState.Get(authoring);
+            if (!StreetBuildingPanelState.HasSetbackRequest(asset) && state.Result?.setbackApplied != true
+                && string.IsNullOrEmpty(state.Result?.setbackRequest)) return;
+            StreetBuildingPanelState.Observe(authoring);
+            if (!state.Valid || state.Cooking || state.Requested || state.NeedsResultValidation
+                || state.Result == null || state.Result.inputHash != state.CurrentHash)
+                throw new InvalidOperationException("上层退台配置尚未成功生成验证，请更新结果后 Bake。");
+            string request = StreetBuildingInstanceParameters.String(asset, StreetBuildingGenerationPolicy.Parameter);
+            if (StreetBuildingGenerationPolicy.SetbackRequestSignature(request) != (state.Result.setbackRequest ?? string.Empty))
+                throw new InvalidOperationException("上层退台候选或区间已修改，请生成体块后 Bake。");
+            string report = ReadBakeDetail(asset, StreetBuildingPanelState.SetbackReportAttribute, "上层退台");
+            string actual = StreetBuildingPanelState.ValidateSetbackReport(report, true, out _);
+            if (!string.Equals(actual, state.Result.setback, StringComparison.Ordinal))
+                throw new InvalidOperationException("上层退台输出与已验证结果不符，请重新生成后 Bake。");
+        }
+
         private static void EnsureStyle3CanBake(HEU_HoudiniAsset asset, StreetBuildingAuthoring authoring)
         {
             if (asset.CookStatus != HEU_AssetCookStatusWrapper.NONE)
                 throw new InvalidOperationException("建筑仍在生成，不能验证正式 Bake 输出。");
             bool requested = StreetBuildingPanelState.HasStyle3Request(asset);
-            string report = ReadStyle3BakeDetail(asset, "style3_attachment_diagnostics");
-            string hosts = ReadStyle3BakeDetail(asset, "style3_balcony_host_diagnostics");
+            string report = ReadBakeDetail(asset, "style3_attachment_diagnostics", "壁灯／阳台");
+            string hosts = ReadBakeDetail(asset, "style3_balcony_host_diagnostics", "壁灯／阳台");
             // Default-off old styles produce no new metadata; keep their existing contract.
             if (!requested && string.IsNullOrEmpty(report) && string.IsNullOrEmpty(hosts)) return;
             StreetBuildingPanelState.Observe(authoring);
@@ -92,12 +111,12 @@ namespace PCGBike.Editor.Buildings
             VerifyBalconyPairOutputs(asset, expectedPairs);
         }
 
-        private static string ReadStyle3BakeDetail(HEU_HoudiniAsset asset, string name)
+        private static string ReadBakeDetail(HEU_HoudiniAsset asset, string name, string feature)
         {
             var session = asset.GetAssetSession(false);
-            if (session == null) throw new InvalidOperationException("Houdini session unavailable for Style3 Bake validation.");
+            if (session == null) throw new InvalidOperationException($"Houdini 会话不可读，不能验证{feature} Bake。");
             var core = asset.GetObjectNodeByName("StreetBuildingCore");
-            if (core == null) throw new InvalidOperationException("建筑真实输出缺失，不能验证壁灯／阳台 Bake。");
+            if (core == null) throw new InvalidOperationException($"建筑真实输出缺失，不能验证{feature} Bake。");
             foreach (var geo in core.GeoNodes)
             {
                 if (geo.GeoName != "OUT_BUILDING_METADATA") continue;
@@ -105,13 +124,13 @@ namespace PCGBike.Editor.Buildings
                 {
                     var info = new HAPI_AttributeInfo();
                     if (!session.GetAttributeInfo(geo.GeoID, part.PartID, name, HAPI_AttributeOwner.HAPI_ATTROWNER_DETAIL, ref info))
-                        throw new InvalidOperationException("无法读取壁灯／阳台 Bake 诊断：" + name);
+                        throw new InvalidOperationException($"无法读取{feature} Bake 诊断：" + name);
                     if (!info.exists) continue;
                     if (info.count != 1 || info.tupleSize != 1)
-                        throw new InvalidOperationException("壁灯／阳台 Bake 诊断属性格式无效：" + name);
+                        throw new InvalidOperationException($"{feature} Bake 诊断属性格式无效：" + name);
                     var handles = new int[1];
                     if (!session.GetAttributeStringData(geo.GeoID, part.PartID, name, ref info, handles, 0, 1))
-                        throw new InvalidOperationException("无法读取壁灯／阳台 Bake 诊断内容：" + name);
+                        throw new InvalidOperationException($"无法读取{feature} Bake 诊断内容：" + name);
                     return HEU_SessionManager.GetString(handles[0], session);
                 }
             }

@@ -27,6 +27,11 @@
     "CANONICALIZE_PARCELS": "attribwrangle",
     "RESOLVE_FRONTAGES": "attribwrangle",
     "RESOLVE_MASSING": "attribwrangle",
+    "RESOLVE_SETBACK": "attribwrangle",
+    "BUILD_SETBACK_ENVELOPE": "attribwrangle",
+    "BUILD_SETBACK_COLLISION": "attribwrangle",
+    "MERGE_SETBACK_COLLISION": "merge",
+    "SELECT_SETBACK_PROXY": "switch",
     "RESOLVE_FACADE_GRAMMAR": "attribwrangle",
     "VALIDATE_MODULE_LIBRARY": "attribwrangle",
     "BUILD_LOD0": "attribwrangle",
@@ -243,6 +248,8 @@
     "detail_instances_per_building": 64
   },
   "contract_ids": [
+    "StreetBuilding.Setback.Geometry",
+    "StreetBuilding.Setback.InstanceReplayAndDiagnostics",
     "StreetBuilding.GroundArcade.OpenEndsAndCorner",
     "StreetBuilding.Preview.OutwardNormals",
     "StreetBuilding.Preview.ParapetCornerEnvelope",
@@ -528,6 +535,8 @@
     "NORMAL_LOD1",
     "BUILD_LOD2",
     "NORMAL_LOD2",
+    "BUILD_SETBACK_LOD1",
+    "BUILD_SETBACK_LOD2",
     "BUILD_COLLISION",
     "GRAYBOX_MODULE_LIBRARY"
   ],

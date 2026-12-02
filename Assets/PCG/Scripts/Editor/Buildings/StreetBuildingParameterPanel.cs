@@ -90,7 +90,7 @@ namespace PCGBike.Editor.Buildings
             }
             using (new EditorGUI.DisabledScope(!state.Valid || state.Cooking || state.Requested))
             {
-                if (Fold("massing", "建筑体块")) DrawMassing();
+                if (Fold("massing", "建筑体块")) DrawMassing(state);
                 if (Fold("ground", "首层门窗")) DrawGround(state);
                 if (Fold("upper", "标准层门窗"))
                 {
@@ -178,7 +178,7 @@ namespace PCGBike.Editor.Buildings
             return accepted;
         }
 
-        private void DrawMassing()
+        private void DrawMassing(StreetBuildingPanelState.State state)
         {
             var input = asset.GetInputNodeByIndex(0);
             bool external = I("site_source_auto", 1) != 0 ? input != null && input.GetConnectedInputCount() > 0 : I("site_source") == 1;
@@ -193,6 +193,42 @@ namespace PCGBike.Editor.Buildings
             }
             Int("floor_count", "楼层数（1～12）");
             Popup("rear_facade_mode", "后立面", new[] { "关闭", "完整立面" }, new[] { 0, 2 });
+            if (Has(StreetBuildingGenerationPolicy.SetbackModeParameter) && Fold("setback", "上层退台", false))
+                DrawSetback(state);
+        }
+
+        private void DrawSetback(StreetBuildingPanelState.State state)
+        {
+            const string mode = StreetBuildingGenerationPolicy.SetbackModeParameter;
+            Popup(mode, "退台造型（每栋选择一项）", StreetBuildingPanelState.SetbackModes, showLastValue: false);
+            bool corner = CandidateIncludes(mode, 1);
+            bool slot = CandidateIncludes(mode, 2);
+            bool wing = CandidateIncludes(mode, 3);
+            if (corner || slot || wing)
+                SetbackRange(StreetBuildingGenerationPolicy.SetbackStartFloorParameter, "起切楼层（首层编号为 1，切至屋顶）");
+            if (corner)
+            {
+                Popup("setback_corner", "转角露台 · 外角", StreetBuildingPanelState.SetbackCorners, showLastValue: false);
+                SetbackRange("setback_corner_width_cells", "转角露台 · 沿宽格数");
+                SetbackRange("setback_corner_depth_cells", "转角露台 · 沿深格数");
+            }
+            if (slot)
+            {
+                Popup("setback_slot_face", "立面竖槽 · 外侧面", StreetBuildingPanelState.SetbackFaces, showLastValue: false);
+                SetbackRange("setback_slot_width_cells", "立面竖槽 · 槽宽（格）");
+                SetbackRange("setback_slot_depth_cells", "立面竖槽 · 槽深（格）");
+            }
+            if (wing)
+                Popup("setback_wing", "L 型一翼降高 · 翼向", StreetBuildingPanelState.SetbackWings, showLastValue: false);
+            if (!string.IsNullOrEmpty(state.Result?.setback))
+                EditorGUILayout.HelpBox("上次成功退台结果\n" + state.Result.setback, MessageType.Info);
+        }
+
+        private void SetbackRange(string name, string label)
+        {
+            var limits = StreetBuildingGenerationPolicy.SetbackLimits(name);
+            int current = I(name);
+            DrawRange(name, label, current, current, limits.Min, limits.Max, true, editIntegerEndpoints: true);
         }
         internal static float NearestDimension(float metres, float cellWidth, int notchCells = 0)
             // HDA 会将缺口有效格数限制到尺寸格数 - 1；宽/深合法下界均为两格。
@@ -592,7 +628,8 @@ namespace PCGBike.Editor.Buildings
             EditorGUILayout.LabelField($"{mode}{scale}。实际退深见生成诊断。", EditorStyles.miniLabel);
         }
 
-        private void DrawRange(string name, string label, float fallbackMin, float fallbackMax, float lower, float upper, bool integer)
+        private void DrawRange(string name, string label, float fallbackMin, float fallbackMax, float lower, float upper, bool integer,
+            bool editIntegerEndpoints = false)
         {
             var rule = StreetBuildingGenerationPolicy.Number(policy, name, fallbackMin, fallbackMax);
             float min = rule.min, max = rule.max;
@@ -600,8 +637,13 @@ namespace PCGBike.Editor.Buildings
             using (new EditorGUILayout.HorizontalScope())
             {
                 EditorGUI.BeginChangeCheck();
-                GUILayout.Label(integer ? Mathf.RoundToInt(min).ToString() : min.ToString("0.###", CultureInfo.InvariantCulture), GUILayout.Width(45));
+                if (editIntegerEndpoints)
+                    min = EditorGUILayout.DelayedIntField(Mathf.RoundToInt(min), GUILayout.Width(45));
+                else
+                    GUILayout.Label(integer ? Mathf.RoundToInt(min).ToString() : min.ToString("0.###", CultureInfo.InvariantCulture), GUILayout.Width(45));
                 EditorGUILayout.MinMaxSlider(ref min, ref max, lower, upper);
+                if (editIntegerEndpoints)
+                    max = EditorGUILayout.DelayedIntField(Mathf.RoundToInt(max), GUILayout.Width(45));
                 if (EditorGUI.EndChangeCheck())
                 {
                     min = integer ? Mathf.Round(min) : min;
@@ -610,10 +652,11 @@ namespace PCGBike.Editor.Buildings
                     max = Mathf.Clamp(max, min, upper);
                     SaveRule(new StreetBuildingGenerationPolicy.Rule { name = name, kind = rule.kind == "quantity" ? "quantity" : "number", min = min, max = max });
                 }
-                GUILayout.Label(integer ? Mathf.RoundToInt(max).ToString() : max.ToString("0.###", CultureInfo.InvariantCulture), GUILayout.Width(45));
+                if (!editIntegerEndpoints)
+                    GUILayout.Label(integer ? Mathf.RoundToInt(max).ToString() : max.ToString("0.###", CultureInfo.InvariantCulture), GUILayout.Width(45));
             }
             string status = min == max ? "固定" : "随机范围";
-            if (StreetBuildingPanelState.Get(author).Result != null)
+            if (!editIntegerEndpoints && StreetBuildingPanelState.Get(author).Result != null)
             {
                 if (rule.kind == "quantity") status += "；实际模块数见生成诊断";
                 else status += "；上次实际 " + (name == "building_width" || name == "building_depth"

@@ -21,6 +21,13 @@ namespace PCGBike.Editor.Buildings
         internal const float ArcadeMinDepth = 1.5f, ArcadeMaxDepth = 6f;
         internal const int ArcadeMinCells = 1, ArcadeMaxCells = 2;
         internal const string ArcadeCellsUnit = "cells";
+        internal const string SetbackModeParameter = "setback_mode";
+        internal const string SetbackStartFloorParameter = "setback_start_floor";
+        internal const string SetbackUsePolicyParameter = "setback_use_policy";
+        internal static readonly string[] SetbackChoices =
+            { SetbackModeParameter, "setback_corner", "setback_slot_face", "setback_wing" };
+        internal static readonly string[] SetbackNumbers =
+            { SetbackStartFloorParameter, "setback_corner_width_cells", "setback_corner_depth_cells", "setback_slot_width_cells", "setback_slot_depth_cells" };
 
         // 附件输入与诊断分类。生成范围仍只保存在 HDA 实例 policy；不能用此集合禁止抽样。
         internal static readonly HashSet<string> ReferenceFields = new(StringComparer.Ordinal)
@@ -59,6 +66,7 @@ namespace PCGBike.Editor.Buildings
         // 扩展点：生成字段与技术／作用域字段显式分开，不能按“数字类型”一律随机。
         internal static bool IsDirectField(string name)
         {
+            if (name == SetbackUsePolicyParameter) return true;
             if (name is "balcony_floor_start" or "balcony_floor_end") return true;
             if (name is "variation_seed" or "layout_seed" or "debug_metadata_enabled"
                 or "fire_escape_floor_start" or "fire_escape_floor_end") return true;
@@ -81,6 +89,7 @@ namespace PCGBike.Editor.Buildings
         internal static bool CanSampleField(string name, Func<string, int> read)
         {
             if (name == LegacyBalconyDoorCount || IsDirectField(name) || IsRoofQuantityTransport(name)) return false;
+            if (IsSetbackField(name)) return SetbackFieldActive(name, read(SetbackModeParameter));
             if (name is ArcadeDepthParameter or ArcadeFrontageParameter) return read(ArcadeModeParameter) == 1;
             if (name is "wall_lamp_enabled" or "balcony_enabled") return read("attachments_enabled") != 0;
             if (name.StartsWith("wall_lamp_", StringComparison.Ordinal))
@@ -95,9 +104,40 @@ namespace PCGBike.Editor.Buildings
                 || name == "attachments_enabled" || read("attachments_enabled") != 0;
         }
 
-        private static int ChoicePriority(Rule rule) => rule.name is "attachments_enabled" or "roof_enabled" or ArcadeModeParameter ? 0
+        private static int ChoicePriority(Rule rule) => rule.name is "attachments_enabled" or "roof_enabled" or ArcadeModeParameter or SetbackModeParameter ? 0
             : rule.name is "roof_props_layout_mode" or "fire_escape_layout_mode" or "drainpipe_enabled"
                 or "wall_lamp_enabled" or "balcony_enabled" ? 1 : 2;
+
+        internal static bool IsSetbackField(string name) => SetbackChoices.Contains(name) || SetbackNumbers.Contains(name);
+
+        private static bool SetbackFieldActive(string name, int mode) => name switch
+        {
+            SetbackModeParameter => true,
+            SetbackStartFloorParameter => mode is >= 1 and <= 3,
+            "setback_corner" or "setback_corner_width_cells" or "setback_corner_depth_cells" => mode == 1,
+            "setback_slot_face" or "setback_slot_width_cells" or "setback_slot_depth_cells" => mode == 2,
+            "setback_wing" => mode == 3,
+            _ => false
+        };
+
+        internal static (int Min, int Max) SetbackLimits(string name) =>
+            name == SetbackStartFloorParameter ? (2, 12) : (1, 50);
+
+        private static void ValidateSetbackRule(Rule rule)
+        {
+            if (SetbackChoices.Contains(rule.name))
+            {
+                int maxMask = (1 << Values(rule.name).Length) - 1;
+                if (rule.kind != "choice" || rule.mask <= 0 || (rule.mask & ~maxMask) != 0)
+                    throw new InvalidOperationException($"退台字段 {rule.name} 需要至少一个合法候选。");
+                return;
+            }
+            int min = StreetBuildingRandom.Integral(rule.min, rule.name);
+            int max = StreetBuildingRandom.Integral(rule.max, rule.name);
+            var limits = SetbackLimits(rule.name);
+            if (rule.kind != "number" || min < limits.Min || min > max || max > limits.Max)
+                throw new InvalidOperationException($"退台字段 {rule.name} 的整数范围应在 {limits.Min}～{limits.Max} 之间。");
+        }
 
         [Serializable]
         internal sealed class Rule
@@ -117,8 +157,10 @@ namespace PCGBike.Editor.Buildings
         }
 
         internal static Data Load(HEU_HoudiniAsset asset)
+            => Parse(StreetBuildingInstanceParameters.String(asset, Parameter));
+
+        private static Data Parse(string json)
         {
-            string json = StreetBuildingInstanceParameters.String(asset, Parameter);
             if (string.IsNullOrWhiteSpace(json)) return new Data();
             try
             {
@@ -137,9 +179,23 @@ namespace PCGBike.Editor.Buildings
         internal static Rule Choice(Data data, string name, int fallbackMask)
             => Find(data, name) ?? new Rule { name = name, kind = "choice", mask = fallbackMask };
 
+        // 只比较启用候选可用的请求；切换到其他造型后，收起字段不影响 Bake 验收。
+        internal static string SetbackRequestSignature(string json)
+        {
+            var data = Parse(json);
+            int mask = Find(data, SetbackModeParameter)?.mask ?? 1;
+            if (mask == 1) return string.Empty;
+            return string.Join("\n", data.rules
+                .Where(rule => rule.name == SetbackModeParameter || Enumerable.Range(1, 3)
+                    .Any(mode => (mask & (1 << mode)) != 0 && SetbackFieldActive(rule.name, mode)))
+                .OrderBy(rule => rule.name, StringComparer.Ordinal)
+                .Select(rule => FormattableString.Invariant($"{rule.name}|{rule.kind}|{rule.mask}|{rule.min:R}|{rule.max:R}")));
+        }
+
         internal static void Set(HEU_HoudiniAsset asset, Rule rule)
         {
             if (string.IsNullOrEmpty(rule.name)) throw new ArgumentException("Empty generation rule name.");
+            if (IsSetbackField(rule.name)) ValidateSetbackRule(rule);
             StreetBuildingParameterTransaction.Run(asset, "修改 StreetBuilding 生成范围", () =>
             {
                 var data = Load(asset);
@@ -319,6 +375,8 @@ namespace PCGBike.Editor.Buildings
                      "awning_density", "sign_density", "fire_escape_density", "wall_ac_density", "roof_props_density" }) AddNumber(data, asset, name, true);
             AddChoice(data, asset, "massing_shape", new[] { 0, 1 });
             AddChoice(data, asset, "l_notch_side", new[] { 0, 1, 2, 3 });
+            foreach (string name in SetbackChoices) AddChoice(data, asset, name, Values(name));
+            foreach (string name in SetbackNumbers) AddNumber(data, asset, name, false);
             AddChoice(data, asset, "rear_facade_mode", new[] { 0, 2 });
             AddChoice(data, asset, "ground_floor_use", new[] { 1, 2 });
             AddChoice(data, asset, ArcadeModeParameter, Values(ArcadeModeParameter));
@@ -370,11 +428,14 @@ namespace PCGBike.Editor.Buildings
         }
 
         internal static void SampleInto(HEU_HoudiniAsset asset, Data data, int sequence)
+            => SampleExplicitInto(asset, data, sequence, sampleSetback: true);
+
+        internal static void SampleExplicitInto(HEU_HoudiniAsset asset, Data data, int sequence, bool sampleSetback)
         {
             RemoveTechnicalRules(data);
             if (StreetBuildingRandom.Enabled(asset))
             {
-                SampleV2Into(asset, data, sequence);
+                SampleV2Into(asset, data, sequence, sampleSetback);
                 return;
             }
             // 开关／模式先选定，再逐项检查本次活性，避免模式切换当次沿用旧分支。
@@ -382,6 +443,7 @@ namespace PCGBike.Editor.Buildings
                          .ThenBy(r => r.kind == "choice" ? ChoicePriority(r) : 0).ThenBy(r => r.name, StringComparer.Ordinal))
             {
                 if (!CanSampleField(rule.name, name => Int(asset, name))) continue;
+                if (IsSetbackField(rule.name)) ValidateSetbackRule(rule);
                 if (rule.kind == "number")
                 {
                     if (!StreetBuildingInstanceParameters.Exists(asset, rule.name)) continue;
@@ -451,10 +513,13 @@ namespace PCGBike.Editor.Buildings
             }
             StreetBuildingInstanceParameters.SetInt(asset, SequenceParameter, sequence);
             StreetBuildingInstanceParameters.SetString(asset, Parameter, JsonUtility.ToJson(data));
+            // 旧版显式生成沿用原字段抽样。Houdini 和原生面板读取这些实际值。
+            if (StreetBuildingInstanceParameters.Exists(asset, SetbackUsePolicyParameter))
+                StreetBuildingInstanceParameters.SetInt(asset, SetbackUsePolicyParameter, 0);
         }
 
         // 扩展点：语义类型决定抽样，HAPI FLOAT 只是米制传输类型，不代表宽深允许小数格。
-        private static void SampleV2Into(HEU_HoudiniAsset asset, Data data, int sequence)
+        private static void SampleV2Into(HEU_HoudiniAsset asset, Data data, int sequence, bool sampleSetback)
         {
             var context = StreetBuildingRandom.Capture(asset);
             // Keep legacy rows in the stored policy, without including them in validation or sampling.
@@ -464,6 +529,7 @@ namespace PCGBike.Editor.Buildings
                 throw new InvalidOperationException("随机配置存在重复字段，请先修复请求。");
             foreach (var r in ordered.Where(r => r.kind == "choice").OrderBy(ChoicePriority).ThenBy(r => r.name, StringComparer.Ordinal))
             {
+                if (IsSetbackField(r.name)) continue;
                 if (!CanSampleField(r.name, name => Int(asset, name))) continue;
                 var values = Values(r.name);
                 if (values == null || !StreetBuildingInstanceParameters.Exists(asset, r.name)) continue;
@@ -480,6 +546,7 @@ namespace PCGBike.Editor.Buildings
             }
             foreach (var r in ordered.Where(r => r.kind == "number"))
             {
+                if (IsSetbackField(r.name)) continue;
                 if (!CanSampleField(r.name, name => Int(asset, name))) continue;
                 if (r.name == "building_width" || r.name == "building_depth" || !StreetBuildingInstanceParameters.Exists(asset, r.name)) continue;
                 bool notch = r.name == "l_notch_width_cells" || r.name == "l_notch_depth_cells";
@@ -550,6 +617,9 @@ namespace PCGBike.Editor.Buildings
             data.version = 2;
             StreetBuildingInstanceParameters.SetInt(asset, SequenceParameter, sequence);
             StreetBuildingInstanceParameters.SetString(asset, Parameter, JsonUtility.ToJson(data));
+            // V2 由 SOP 在实际地块、楼层和 L 形缺口上筛选候选。实例策略继续保存原请求。
+            if (StreetBuildingInstanceParameters.Exists(asset, SetbackUsePolicyParameter))
+                StreetBuildingInstanceParameters.SetInt(asset, SetbackUsePolicyParameter, sampleSetback ? 1 : 0);
         }
 
         private static void DimensionV2(HEU_HoudiniAsset asset, Data data, string name, string notchName, float cellWidth, StreetBuildingRandom.Context context)
@@ -619,6 +689,8 @@ namespace PCGBike.Editor.Buildings
 
         internal static int[] Values(string name)
         {
+            if (name is SetbackModeParameter or "setback_corner" or "setback_slot_face") return new[] { 0, 1, 2, 3 };
+            if (name == "setback_wing") return new[] { 0, 1 };
             if (name is ArcadeModeParameter or ArcadeFrontageParameter) return new[] { 0, 1 };
             if (name == "massing_shape" || name == "shopfront_control" || name == "ground_attachment_placement"
                 || name == "residential_door_enabled" || name == "roof_enabled" || name == "parapet_enabled"

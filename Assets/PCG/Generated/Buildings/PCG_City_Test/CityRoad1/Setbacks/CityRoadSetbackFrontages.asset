@@ -1,0 +1,42 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 44e76d57e26e60a41b72dcf5f776af52, type: 3}
+  m_Name: CityRoadSetbackFrontages
+  m_EditorClassIdentifier: Assembly-CSharp-Editor::PCG.CityRoad.Editor.CityRoadFrontageCatalog
+  entries:
+  - prefab: {fileID: 7679703285486589267, guid: 61490a6e49f6694418f40fe8847199cd,
+      type: 3}
+    frontage: {x: -6, y: 6, z: 0}
+    occupancy:
+      serializedVersion: 2
+      x: -6
+      y: -10
+      width: 12
+      height: 10
+  - prefab: {fileID: 6718988406188001517, guid: d120ad0b0226e14479f5dbf344134fa4,
+      type: 3}
+    frontage: {x: -6, y: 6, z: 0}
+    occupancy:
+      serializedVersion: 2
+      x: -6
+      y: -10
+      width: 12
+      height: 10
+  - prefab: {fileID: 8985888909566790097, guid: dcb16871f2b5e35408cabeba9efed606,
+      type: 3}
+    frontage: {x: -6, y: 6, z: 0}
+    occupancy:
+      serializedVersion: 2
+      x: -6
+      y: -10
+      width: 12
+      height: 10

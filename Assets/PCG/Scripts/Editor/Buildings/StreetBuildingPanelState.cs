@@ -23,6 +23,9 @@ namespace PCGBike.Editor.Buildings
     {
         public int version = 1, actualUse;
         public string inputHash, completedUtc, facades, attachments, referenceAttachments, style3Attachments, style3Hosts, summary, ruleRevision;
+        public bool setbackApplied;
+        public string setback, setbackRequest;
+        internal StreetBuildingPanelState.SetbackSelection SetbackSelection;
         public List<StreetBuildingPanelInput> inputs = new();
     }
 
@@ -33,6 +36,17 @@ namespace PCGBike.Editor.Buildings
     {
         internal const string RuleRevision = "active_fields_v2";
         internal const string ArcadeReportAttribute = "ground_arcade_report";
+        internal const string SetbackReportAttribute = "setback_report";
+        internal static readonly string[] SetbackModes = { "关闭", "转角露台", "立面竖槽", "L 型一翼降高" };
+        internal static readonly string[] SetbackCorners = { "后左", "后右", "前左", "前右" };
+        internal static readonly string[] SetbackFaces = { "正面", "左侧", "右侧", "背面" };
+        internal static readonly string[] SetbackWings = { "沿宽轴伸出的翼", "沿深轴伸出的翼" };
+        internal readonly struct SetbackSelection
+        {
+            public readonly int Mode, Floor, Width, Depth, Direction;
+            public SetbackSelection(int mode, int floor, int width, int depth, int direction)
+            { Mode = mode; Floor = floor; Width = width; Depth = depth; Direction = direction; }
+        }
         internal sealed class State
         {
             public StreetBuildingPanelResult Result;
@@ -43,6 +57,7 @@ namespace PCGBike.Editor.Buildings
             public readonly HashSet<string> DuringCookStrings = new();
             public string CurrentHash, Error, ReferenceDiagnosticText, Style3DiagnosticText;
             public bool Cooking, Requested, Valid, Retained, ConnectionAvailable, NeedsResultValidation;
+            public bool SetbackGenerated;
             public StreetBuildingOutputRetention Backup;
         }
         private static readonly Dictionary<StreetBuildingAuthoring, State> States = new();
@@ -169,6 +184,7 @@ namespace PCGBike.Editor.Buildings
         internal static bool IsInput(string name) => name.StartsWith("facade_override", StringComparison.Ordinal)
             || name.StartsWith("attachment_override", StringComparison.Ordinal)
             || name.StartsWith("random_", StringComparison.Ordinal)
+            || StreetBuildingGenerationPolicy.IsSetbackField(name)
             || InputNames.Contains(name) || StreetBuildingGenerationPolicy.ReferenceFields.Contains(name);
         private static readonly HashSet<string> InputNames = new(StringComparer.Ordinal)
         {
@@ -276,6 +292,7 @@ namespace PCGBike.Editor.Buildings
             var state = Get(author);
             if (state.Cooking) throw new InvalidOperationException("生成中，请等待本次结果。");
             state.Submitted = CaptureInputs(asset, author);
+            state.SetbackGenerated = false;
             state.DuringCook.Clear();
             state.DuringCookFloats.Clear();
             state.DuringCookStrings.Clear();
@@ -295,6 +312,11 @@ namespace PCGBike.Editor.Buildings
                 || outputs.SelectMany(o => o.GetComponentsInChildren<MeshFilter>(true)).Any(f => f.sharedMesh == null))
                 throw new InvalidOperationException("生成输出或网格引用未通过校验。");
             result.inputs = state.Submitted ?? CaptureInputs(asset, author);
+            result.setbackRequest = state.SetbackGenerated
+                ? StreetBuildingGenerationPolicy.SetbackRequestSignature(result.inputs.Find(row => row.name == StreetBuildingGenerationPolicy.Parameter)?.value)
+                : state.Result?.setbackRequest;
+            if (StreetBuildingInstanceParameters.Int(asset, StreetBuildingGenerationPolicy.SetbackUsePolicyParameter) != 0)
+                CommitSetbackSelection(asset, result.inputs, result.SetbackSelection);
             result.inputHash = Hash(result.inputs);
             result.completedUtc = DateTime.UtcNow.ToString("o");
             // 先完成 metadata、后续输入和 preset 提交；任一步失败仍保有上次真实输出备份。
@@ -308,6 +330,39 @@ namespace PCGBike.Editor.Buildings
             state.NeedsResultValidation = false; SetAudit(author, 3);
             state.Backup?.Dispose(); state.Backup = null;
             Observe(author);
+        }
+
+        private static void CommitSetbackSelection(HEU_HoudiniAsset asset, List<StreetBuildingPanelInput> inputs, SetbackSelection selected)
+        {
+            void Apply(string name, int value)
+            {
+                StreetBuildingInstanceParameters.SetInt(asset, name, value);
+                var input = inputs.Find(row => row.name == name);
+                if (input == null) { input = new StreetBuildingPanelInput { name = name }; inputs.Add(input); }
+                input.value = value.ToString(CultureInfo.InvariantCulture);
+            }
+            Apply(StreetBuildingGenerationPolicy.SetbackModeParameter, selected.Mode);
+            if (selected.Mode != 0)
+                Apply(StreetBuildingGenerationPolicy.SetbackStartFloorParameter, selected.Floor);
+            switch (selected.Mode)
+            {
+                case 1:
+                    Apply("setback_corner", selected.Direction);
+                    Apply("setback_corner_width_cells", selected.Width);
+                    Apply("setback_corner_depth_cells", selected.Depth);
+                    break;
+                case 2:
+                    Apply("setback_slot_face", selected.Direction);
+                    Apply("setback_slot_width_cells", selected.Width);
+                    Apply("setback_slot_depth_cells", selected.Depth);
+                    break;
+                case 3:
+                    Apply("setback_wing", selected.Direction);
+                    break;
+            }
+            inputs.Sort((left, right) => StringComparer.Ordinal.Compare(left.name, right.name));
+            // 已采用值由原生字段保存。普通 Recook／素材 Apply 继续用这些值，只有显式生成重新求候选。
+            StreetBuildingInstanceParameters.SetInt(asset, StreetBuildingGenerationPolicy.SetbackUsePolicyParameter, 0);
         }
 
         private static void RestoreDuringCookInputs(HEU_HoudiniAsset asset, State state)
@@ -380,6 +435,12 @@ namespace PCGBike.Editor.Buildings
                 if (StreetBuildingInstanceParameters.Int(asset, StreetBuildingGenerationPolicy.ArcadeModeParameter) == 1
                     && string.IsNullOrWhiteSpace(DetailString(session, geo.GeoID, part.PartID, ArcadeReportAttribute)))
                     throw new InvalidOperationException("缺少骑楼生成结果与冲突诊断，请重建当前实例后生成。");
+                bool nativeSetback = StreetBuildingInstanceParameters.Int(asset, StreetBuildingGenerationPolicy.SetbackModeParameter) != 0;
+                bool policySetback = StreetBuildingInstanceParameters.Int(asset, StreetBuildingGenerationPolicy.SetbackUsePolicyParameter) != 0;
+                string setback = ValidateSetbackReport(DetailString(session, geo.GeoID, part.PartID, SetbackReportAttribute),
+                    nativeSetback || policySetback, out var setbackSelection);
+                if (nativeSetback && !policySetback && setbackSelection.Mode == 0)
+                    throw new InvalidOperationException("上层退台请求已启用，HDA 没有生成退台。");
                 string reference = DetailString(session, geo.GeoID, part.PartID, "reference_attachment_diagnostics");
                 bool referenceMode = StreetBuildingInstanceParameters.Int(asset, "roof_props_layout_mode") != 0
                     || StreetBuildingInstanceParameters.Int(asset, "fire_escape_layout_mode") != 0
@@ -404,10 +465,46 @@ namespace PCGBike.Editor.Buildings
                     attachments = DetailString(session, geo.GeoID, part.PartID, "attachment_diagnostics"),
                     referenceAttachments = reference,
                     style3Attachments = style3, style3Hosts = style3Hosts,
+                    setback = setback, setbackApplied = setbackSelection.Mode != 0, SetbackSelection = setbackSelection,
                     summary = StreetBuildingRecook.ReadGroundSummary(asset, StreetBuildingRecook.ReadEntranceCell(asset), StreetBuildingInstanceParameters.Int(asset, "layout_seed"))
                 };
             }
             throw new InvalidOperationException("缺少可验证的 metadata 输出");
+        }
+
+        internal static string ValidateSetbackReport(string report, bool required, out SetbackSelection selection)
+        {
+            selection = default;
+            if (string.IsNullOrWhiteSpace(report) && !required) return null;
+            if (string.IsNullOrWhiteSpace(report))
+                throw new InvalidOperationException("缺少上层退台生成诊断，请重建 HDA 后重新生成。");
+            report = report.Trim();
+            if (report == "v1|disabled") return "上层退台关闭。";
+            const string invalid = "v1|invalid|";
+            if (report.StartsWith(invalid, StringComparison.Ordinal) && report.Length > invalid.Length)
+                throw new InvalidOperationException("上层退台无法生成：" + report.Substring(invalid.Length));
+            string[] row = report.Split('|');
+            if (row.Length != 9 || row[0] != "v1" || row[1] != "ok"
+                || !int.TryParse(row[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int mode) || mode is < 1 or > 3
+                || !int.TryParse(row[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int floor) || floor is < 2 or > 12
+                || !int.TryParse(row[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out int width) || width <= 0
+                || !int.TryParse(row[5], NumberStyles.Integer, CultureInfo.InvariantCulture, out int depth) || depth <= 0
+                || !int.TryParse(row[6], NumberStyles.Integer, CultureInfo.InvariantCulture, out int removed) || removed <= 0
+                || !float.TryParse(row[7], NumberStyles.Float, CultureInfo.InvariantCulture, out float area) || !float.IsFinite(area) || area <= 0
+                || !int.TryParse(row[8], NumberStyles.Integer, CultureInfo.InvariantCulture, out int direction) || direction < 0 || direction >= (mode == 3 ? 2 : 4))
+                throw new InvalidOperationException("上层退台生成诊断与实际采用参数不符。");
+            selection = new SetbackSelection(mode, floor, width, depth, direction);
+            string location = (mode == 1 ? SetbackCorners : mode == 2 ? SetbackFaces : SetbackWings)[direction];
+            return FormattableString.Invariant($"{SetbackModes[mode]} · {location}。从第 {floor} 层起切，保留 {floor - 1} 层完整体块。")
+                + FormattableString.Invariant($"切盒 {width} × {depth} 格，移除 {removed} 格层，露台面积 {area:0.##} 平方米。");
+        }
+
+        internal static bool HasSetbackRequest(HEU_HoudiniAsset asset)
+        {
+            const string mode = StreetBuildingGenerationPolicy.SetbackModeParameter;
+            if (!StreetBuildingInstanceParameters.Exists(asset, mode)) return false;
+            var rule = StreetBuildingGenerationPolicy.Find(StreetBuildingGenerationPolicy.Load(asset), mode);
+            return StreetBuildingInstanceParameters.Int(asset, mode) != 0 || rule != null && rule.mask != 1;
         }
 
         internal static bool HasStyle3Request(HEU_HoudiniAsset asset)

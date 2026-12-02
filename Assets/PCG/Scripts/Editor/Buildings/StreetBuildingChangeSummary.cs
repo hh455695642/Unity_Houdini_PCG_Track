@@ -22,6 +22,11 @@ namespace PCGBike.Editor.Buildings
             ["building_width"]="宽度（格）", ["building_depth"]="进深（格）", ["massing_shape"]="体块形状",
             ["l_notch_width_cells"]="缺口宽度（格）", ["l_notch_depth_cells"]="缺口进深（格）", ["l_notch_side"]="缺口方向",
             ["l_notch_units"]="缺口单位", ["l_notch_width"]="兼容缺口宽度", ["l_notch_depth"]="兼容缺口进深",
+            ["setback_mode"]="退台造型", ["setback_start_floor"]="退台起切楼层",
+            ["setback_corner"]="转角露台外角", ["setback_corner_width_cells"]="转角露台沿宽（格）",
+            ["setback_corner_depth_cells"]="转角露台沿深（格）", ["setback_slot_face"]="立面竖槽外侧面",
+            ["setback_slot_width_cells"]="立面竖槽宽度（格）", ["setback_slot_depth_cells"]="立面竖槽进深（格）",
+            ["setback_wing"]="L 型降高翼向",
             ["floor_count"]="楼层数", ["rear_facade_mode"]="后立面", ["ground_floor_use"]="首层用途",
             [StreetBuildingGenerationPolicy.ArcadeModeParameter]="首层形式",
             [StreetBuildingGenerationPolicy.ArcadeDepthParameter]="骑楼店面退深（米）",
@@ -77,6 +82,7 @@ namespace PCGBike.Editor.Buildings
             var old = previous.inputs.ToDictionary(r=>r.name,r=>r.value);
             var now = current.ToDictionary(r=>r.name,r=>r.value);
             bool topology = new[] { "building_width", "building_depth", "massing_shape", "l_notch_width_cells", "l_notch_depth_cells", "l_notch_side", "rear_facade_mode", "floor_count", "__input0", "__material" }
+                .Concat(StreetBuildingGenerationPolicy.SetbackChoices).Concat(StreetBuildingGenerationPolicy.SetbackNumbers)
                 .Any(n=>old.GetValueOrDefault(n)!=now.GetValueOrDefault(n));
             var result = new List<Entry>();
             foreach (var name in old.Keys.Union(now.Keys).OrderBy(n=>n,StringComparer.Ordinal))
@@ -142,6 +148,10 @@ namespace PCGBike.Editor.Buildings
             if(name=="fire_escape_roof_access")return i==0?"关闭":"开启";
             if(name=="massing_shape")return Pick(new[]{"矩形","L 形"},i);
             if(name=="l_notch_side")return Pick(new[]{"后左","后右","前左","前右"},i);
+            if(name=="setback_mode")return Pick(StreetBuildingPanelState.SetbackModes,i);
+            if(name=="setback_corner")return Pick(StreetBuildingPanelState.SetbackCorners,i);
+            if(name=="setback_slot_face")return Pick(StreetBuildingPanelState.SetbackFaces,i);
+            if(name=="setback_wing")return Pick(StreetBuildingPanelState.SetbackWings,i);
             if(name.EndsWith("enabled")||name.Contains("shopfront_face_"))return i==0?"关闭":"开启";
             var row=Row(name);
             if(row.Success&&row.Groups[2].Value=="target")return Pick(Targets,i);
@@ -162,6 +172,8 @@ namespace PCGBike.Editor.Buildings
         }
         private static string BaseScope(Dictionary<string,string>d,string name,string area)
         {
+            if(StreetBuildingGenerationPolicy.IsSetbackField(name))
+                return I(d,"setback_mode")==0 ? "每栋；退台关闭" : $"每栋；第 {I(d,"setback_start_floor",3)} 层至屋顶";
             if(name.StartsWith("ground_arcade",StringComparison.Ordinal))
                 return I(d,StreetBuildingGenerationPolicy.ArcadeFrontageParameter)==0 ? "首层主临街面" : "首层主临街面与次临街面";
             if(name.StartsWith("wall_lamp_",StringComparison.Ordinal))return "整栋首层；按盏计数";
@@ -181,6 +193,8 @@ namespace PCGBike.Editor.Buildings
         }
         private static bool Active(Dictionary<string,string>d,string n)
         {
+            if(StreetBuildingGenerationPolicy.IsSetbackField(n))
+                return StreetBuildingGenerationPolicy.CanSampleField(n,key=>I(d,key));
             if(n is StreetBuildingGenerationPolicy.ArcadeDepthParameter or StreetBuildingGenerationPolicy.ArcadeFrontageParameter)
                 return StreetBuildingGenerationPolicy.CanSampleField(n,key=>I(d,key));
             if(n.StartsWith("wall_lamp_",StringComparison.Ordinal)||n.StartsWith("balcony_",StringComparison.Ordinal))
@@ -216,7 +230,8 @@ namespace PCGBike.Editor.Buildings
         }
         internal static string Area(string name) => name.StartsWith("__material") ? "素材规格" : name.StartsWith("__input") ? "输入地块与引导"
             : name.StartsWith("facade_override") || name.StartsWith("attachment_override") ? "局部覆盖"
-            : name.StartsWith("building_") || name.StartsWith("l_notch") || name is "massing_shape" or "floor_count" or "rear_facade_mode" ? "建筑体块"
+            : name.StartsWith("building_") || name.StartsWith("l_notch") || StreetBuildingGenerationPolicy.IsSetbackField(name)
+                || name is "massing_shape" or "floor_count" or "rear_facade_mode" ? "建筑体块"
             : name.StartsWith("window_") || name.StartsWith("facade_") ? "标准层门窗"
             : name.StartsWith("wall_lamp_",StringComparison.Ordinal)||name.StartsWith("balcony_",StringComparison.Ordinal) ? "附件"
             : StreetBuildingGenerationPolicy.ReferenceFields.Contains(name) || name.StartsWith("roof_props") || name.Contains("density") || name.Contains("max_count") || name.StartsWith("attachment") ? "附件"
