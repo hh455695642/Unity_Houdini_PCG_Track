@@ -11,6 +11,20 @@ namespace PCGBike.Editor.Buildings
     // HAPI node when absent, without changing plugin code or exposing bridge data.
     internal static class StreetBuildingInstanceParameters
     {
+        // 附件重抽仍须采纳其它分组尚未提交的编辑。仅在同步提交期间比较 HAPI 的真实值，
+        // 不以 Inspector 缓存代替实例，也不让同值写入使上游 SOP 再次失效。
+        private static HEU_HoudiniAsset compareAsset;
+        internal readonly struct ChangedValuesOnly : IDisposable
+        {
+            private readonly HEU_HoudiniAsset previous;
+            internal ChangedValuesOnly(HEU_HoudiniAsset asset)
+            {
+                previous = compareAsset;
+                compareAsset = asset;
+            }
+            public void Dispose() => compareAsset = previous;
+        }
+
         // 编辑期故障注入点；默认为空，累计回归验证 preset 提交失败的事务边界。
         internal static Action BeforeSavePreset;
         internal static Dictionary<string, UnityEngine.Object> CaptureReferences(UnityEngine.Object target)
@@ -67,20 +81,15 @@ namespace PCGBike.Editor.Buildings
         {
             if (a == null || a.AssetID < 0 || a.Parameters == null) return fallback;
             var p = a.Parameters.GetParameter(name);
+            if (p?._parmInfo.type == HAPI_ParmType.HAPI_PARMTYPE_MULTIPARMLIST) return p._parmInfo.instanceCount;
+            if (p?._parmInfo.type == HAPI_ParmType.HAPI_PARMTYPE_TOGGLE) return p._toggle ? 1 : 0;
             if (p?._intValues?.Length > 0) return p._intValues[0];
-            if (p != null && p._parmInfo.type == HAPI_ParmType.HAPI_PARMTYPE_TOGGLE) return p._toggle ? 1 : 0;
-            var s = a.GetAssetSession(false);
-            var info = new HAPI_NodeInfo();
-            if (s == null || !s.GetNodeInfo(a.AssetID, ref info, false)) return fallback;
-            var parms = new HAPI_ParmInfo[info.parmCount];
-            if (!s.GetParams(a.AssetID, parms, 0, parms.Length)) return fallback;
-            foreach (var parm in parms)
-                if (HEU_SessionManager.GetString(parm.nameSH, s) == name && parm.intValuesIndex >= 0)
-                {
-                    var values = new int[1];
-                    if (s.GetParamIntValues(a.AssetID, values, parm.intValuesIndex, 1)) return values[0];
-                }
-            return fallback;
+            var session = a.GetAssetSession(false);
+            if (session == null || !TryParameterId(a, name, out int id)) return fallback;
+            // HAPI 以布局信息报告多参数行数。字段隐藏时 HEU 不再存行数。
+            if (StreetBuildingParameterTransaction.IsStructure(name))
+                return FindInfo(a, name, id).instanceCount;
+            return session.GetParamIntValue(a.AssetID, name, 0, out int value) ? value : fallback;
         }
 
         internal static string String(HEU_HoudiniAsset a, string name)
@@ -99,11 +108,8 @@ namespace PCGBike.Editor.Buildings
             var p = a?.Parameters?.GetParameter(name);
             if (p?._floatValues?.Length > 0) return p._floatValues[0];
             var s = a?.GetAssetSession(false);
-            if (!TryParameterId(a, name, out int id)) return fallback;
-            var info = FindInfo(a, name, id);
-            if (info.floatValuesIndex < 0) return fallback;
-            var values = new float[1];
-            return s.GetParamFloatValues(a.AssetID, values, info.floatValuesIndex, 1) ? values[0] : fallback;
+            return s != null && TryParameterId(a, name, out _)
+                && s.GetParamFloatValue(a.AssetID, name, 0, out float value) ? value : fallback;
         }
 
         internal static HAPI_ParmInfo Info(HEU_HoudiniAsset a, string name)
@@ -119,11 +125,10 @@ namespace PCGBike.Editor.Buildings
 
         internal static void SetFloat(HEU_HoudiniAsset a, string name, float value)
         {
-            if (!TryParameterId(a, name, out int id)) throw new InvalidOperationException("Missing HDA parameter: " + name);
-            var s = a.GetAssetSession(false);
-            var info = FindInfo(a, name, id);
-            var values = new[] { value };
-            if (info.floatValuesIndex < 0 || !s.SetParamFloatValues(a.AssetID, ref values, info.floatValuesIndex, 1))
+            var session = a.GetAssetSession(false);
+            bool same = compareAsset == a && session.GetParamFloatValue(a.AssetID, name, 0, out float current)
+                && current == value;
+            if (!same && !session.SetParamFloatValue(a.AssetID, name, 0, value))
                 throw new InvalidOperationException(name + " rejected by HAPI.");
             var p = a.Parameters.GetParameter(name);
             if (p?._floatValues?.Length > 0) p._floatValues[0] = value;
@@ -149,11 +154,15 @@ namespace PCGBike.Editor.Buildings
             if (!session.GetNodeInfo(a.AssetID, ref info, false)) throw new InvalidOperationException("HAPI instance unavailable");
             typeof(HEU_HoudiniAsset).GetField("_nodeInfo", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(a, info);
             method.Invoke(a, new object[] { session });
+            StreetBuildingPanelState.InvalidateSchema(a);
         }
 
         internal static void SetInt(HEU_HoudiniAsset a, string name, int value)
         {
-            if (!a.GetAssetSession(false).SetParamIntValue(a.AssetID, name, 0, value))
+            var session = a.GetAssetSession(false);
+            bool same = compareAsset == a && !StreetBuildingParameterTransaction.IsStructure(name)
+                && session.GetParamIntValue(a.AssetID, name, 0, out int current) && current == value;
+            if (!same && !session.SetParamIntValue(a.AssetID, name, 0, value))
                 throw new InvalidOperationException(name + " rejected by HAPI.");
             var p = a.Parameters.GetParameter(name);
             if (p == null) return;
@@ -167,7 +176,10 @@ namespace PCGBike.Editor.Buildings
 
         internal static void SetString(HEU_HoudiniAsset a, string name, string value)
         {
-            if (!a.GetAssetSession(false).SetParamStringValue(a.AssetID, name, value ?? string.Empty, 0))
+            var session = a.GetAssetSession(false);
+            bool same = compareAsset == a && session.GetParmStringValue(a.AssetID, name, 0, false, out int handle)
+                && HEU_SessionManager.GetString(handle, session) == (value ?? string.Empty);
+            if (!same && !session.SetParamStringValue(a.AssetID, name, value ?? string.Empty, 0))
                 throw new InvalidOperationException(name + " rejected by HAPI.");
             var p = a.Parameters.GetParameter(name);
             if (p?._stringValues?.Length > 0) p._stringValues[0] = value ?? string.Empty;

@@ -1159,6 +1159,31 @@ def _pcg_persist_live(expected_path, expected_type, expected_hip, expected_defin
         raise RuntimeError('Definition changed before persistence: {} != {}'.format(actual_definition, expected_definition))
     original_templates = definition.parmTemplateGroup()
     promoted_templates = asset.parmTemplateGroup()
+    if expected_type == 'pcgbike::StreetBuilding::1.0' and promoted_templates.find('sb_unity_authoring_hint') is not None:
+        # Keep the verified artist-only layout and the definition's canonical folder names.
+        import importlib, sys
+        from pathlib import Path
+        tools = str(Path(expected_hip).parent / 'scripts' / 'tools')
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import streetbuilding_authoring_interface
+        ui = importlib.reload(streetbuilding_authoring_interface)
+        if preserve_public_interface:
+            ui.validate(original_templates)
+        templates = ui.canonical_templates(hou, asset, original_templates)
+        values = ui.instance_values(hou, asset)
+        definition.updateFromNode(asset)
+        definition.setParmTemplateGroup(templates)
+        ui.validate(asset.parmTemplateGroup())
+        if values != ui.instance_values(hou, asset):
+            raise RuntimeError('Persisting the StreetBuilding interface changed instance data')
+        hou.hipFile.save()
+        return {
+            'asset_path': asset.path(),
+            'hip': actual_hip,
+            'definition': actual_definition,
+            'hip_unsaved_changes': hou.hipFile.hasUnsavedChanges(),
+        }
     cityroad_height_before = None
     if expected_type == 'pcgbike::CityRoad::1.0' and asset.parm('building_ground_height') is not None:
         base_height = asset.parm('building_ground_height')
@@ -1315,6 +1340,18 @@ def _pcg_persist_live(expected_path, expected_type, expected_hip, expected_defin
             import pcg_regression_gate
             panel_gate = importlib.reload(pcg_regression_gate)
             promoted_templates = panel_gate.prepare_cityroad_actual_frontage_templates(promoted_templates, hou)
+    if expected_type == 'pcgbike::CityRoad::1.0' and asset.parm('block_interior_enabled') is not None and not preserve_public_interface:
+        # Add just the validated interior folder to the original definition. Copying
+        # the entire live building tab also promotes Houdini's synthesized spare aliases.
+        new_folder = asset.parmTemplateGroup().findFolder(('Street Buildings / 沿街建筑','地块内部建筑'))
+        new_folder.setName('block_interiors_folder')
+        canonical = hou.ParmTemplateGroup(original_templates.entries())
+        old_folder = canonical.findFolder(('Street Buildings / 沿街建筑','地块内部建筑'))
+        if old_folder is not None:
+            canonical.replace(old_folder,new_folder)
+        else:
+            canonical.appendToFolder(canonical.findFolder(('Street Buildings / 沿街建筑',)),new_folder)
+        promoted_templates = canonical
     definition.updateFromNode(asset)
     if preserve_public_interface:
         # Internal network edits can make Houdini synthesize instance-only

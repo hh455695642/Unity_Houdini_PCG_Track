@@ -428,7 +428,8 @@ elseif ($Module -eq 'Track') {
 }
 elseif ($Module -eq 'StreetBuilding') {
     $streetBuildingContractPath = Join-Path $projectRoot 'HoudiniProject\PCG_Track_21.0.440\scripts\contracts\streetbuilding_contract.json'
-    $knownContracts = @((Get-Content -LiteralPath $streetBuildingContractPath -Raw -Encoding UTF8 | ConvertFrom-Json).contract_ids)
+    $streetBuildingContract = Get-Content -LiteralPath $streetBuildingContractPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $knownContracts = @($streetBuildingContract.contract_ids)
 }
 else {
     $knownContracts = @('Terrain.All')
@@ -458,15 +459,47 @@ else {
 }
 
 function Invoke-StreetBuildingPipelineTests {
-    param([string]$CandidateHda = 'Assets/PCG/HDA/City/StreetBuilding.hda')
-    # Test the validated staged definition before persistence, then the production
-    # definition after persistence. No generation rules are staged on scene roots.
-    $literalPath = $CandidateHda.Replace('\','/') | ConvertTo-Json -Compress
-    $contextCode = "UnityEditor.SessionState.SetString(`"PCG.StreetBuilding.ContractHda`", $literalPath); return true;"
-    if ($PSVersionTable.PSVersion.Major -lt 7) { $contextCode = $contextCode.Replace('"','\"') }
-    $contextText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot (Resolve-PcgUnityCommand 'eval') --code $contextCode --json | Out-String)
-    $context = Convert-PcgUnityReply $contextText $LASTEXITCODE 'eval'
-    if (-not $context.success -or $context.data.result -ne $true) { throw ("Could not select test HDA definition: " + ($context.errors | ConvertTo-Json -Compress)) }
+    param([string]$CandidateHda = 'Assets/PCG/HDA/City/StreetBuilding.hda', $Coverage)
+    # One token per invocation, never per fixture. A blocked Editor can delay
+    # cancellation, so the next fixture also checks this file before spawning.
+    $harsRun = [guid]::NewGuid().ToString('N')
+    $harsRoot = Join-Path $projectRoot '.codex_tmp/regression/streetbuilding-hars'
+    $harsStart = Join-Path $harsRoot "$harsRun.started"
+    $harsFinish = Join-Path $harsRoot "$harsRun.finished"
+    $harsStop = Join-Path $harsRoot "$harsRun.stop"
+    function Assert-StreetBuildingHarsRun {
+        param([string]$AbortReason, [switch]$Accept)
+        $started = [IO.File]::Exists($harsStart)
+        if ($AbortReason -and $started -and -not [IO.File]::Exists($harsFinish) -and -not [IO.File]::Exists($harsStop)) {
+            try {
+                $writer = [IO.File]::Open($harsStop, 'CreateNew', 'Write', 'Read')
+                try {
+                    $bytes = [Text.Encoding]::UTF8.GetBytes($AbortReason)
+                    $writer.Write($bytes, 0, $bytes.Length)
+                } finally { $writer.Dispose() }
+            } catch [IO.IOException] {
+                if (-not [IO.File]::Exists($harsStop)) { throw }
+            }
+        }
+        if ([IO.File]::Exists($harsStop)) {
+            $reason = $harsStop
+            try { $reason = [IO.File]::ReadAllText($harsStop).Trim() } catch { }
+            # test cancel is Editor-wide. Never cancel after this run has finished.
+            if ($started -and -not [IO.File]::Exists($harsFinish)) {
+                try {
+                    $cancelText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot --timeout 5 (Resolve-PcgUnityCommand 'cancel_tests') --json | Out-String)
+                    $cancelled = Convert-PcgUnityReply $cancelText $LASTEXITCODE 'test_cancel'
+                    if (-not $cancelled.success) { Write-Step 'WARN' 'Runner cancellation unconfirmed. HARS starts remain blocked.' }
+                } catch { Write-Step 'WARN' "Runner cancellation failed: $_" }
+            }
+            throw "StreetBuilding stopped after a fatal HARS session failure ($harsRun): $reason"
+        }
+        # Real candidate/production runs carry coverage. The offline transport
+        # probes exercise the same polling code without a Unity test assembly.
+        if ($Accept -and $null -ne $Coverage -and (-not $started -or -not [IO.File]::Exists($harsFinish))) {
+            throw "StreetBuilding HARS guard did not confirm completion of this run: $harsRun"
+        }
+    }
     $assembly = 'PCGBike.StreetBuilding.Tests.Editor'
     # Material-only styles: tests must not stage a rule source or rewrite HEU presets.
 
@@ -518,6 +551,30 @@ function Invoke-StreetBuildingPipelineTests {
     if ($tests.Count -lt 4) {
         throw "StreetBuilding EditMode tests are missing: found $($tests.Count), expected at least 4."
     }
+    # Both real passes must retain each fixture. The isolated polling probes
+    # supply synthetic test names and do not run the project assembly.
+    if ($null -ne $Coverage) {
+        $names = @($tests | Where-Object { -not $_.Explicit } | ForEach-Object { $_.FullName } | Sort-Object -Unique)
+        foreach ($fixture in $Coverage.minimum_per_fixture.PSObject.Properties) {
+            $prefix = "PCGBike.Tests.$($fixture.Name)."
+            $found = @($names | Where-Object { $_.StartsWith($prefix, [StringComparison]::Ordinal) }).Count
+            if ($found -lt $fixture.Value) {
+                throw "$($fixture.Name) has $found runnable tests, expected at least $($fixture.Value)."
+            }
+        }
+        foreach ($case in $Coverage.required_cases) {
+            if ("PCGBike.Tests.$case" -cnotin $names) { throw "Missing StreetBuilding EditMode case: $case" }
+        }
+    }
+    # Arm the selected candidate/production definition and single-use run ID
+    # only after scene and discovery checks. No rules are staged on scene roots.
+    $literalPath = $CandidateHda.Replace('\','/') | ConvertTo-Json -Compress
+    $contextCode = "UnityEditor.SessionState.SetString(`"PCG.StreetBuilding.ContractHda`", $literalPath); UnityEditor.SessionState.SetString(`"PCG.StreetBuilding.NextHarsRun`", `"$harsRun`"); return true;"
+    if ($PSVersionTable.PSVersion.Major -lt 7) { $contextCode = $contextCode.Replace('"','\"') }
+    $contextText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot (Resolve-PcgUnityCommand 'eval') --code $contextCode --json | Out-String)
+    $context = Convert-PcgUnityReply $contextText $LASTEXITCODE 'eval'
+    if (-not $context.success -or $context.data.result -ne $true) { throw ("Could not select test HDA definition: " + ($context.errors | ConvertTo-Json -Compress)) }
+
     # The Pipeline's synchronous Test Runner can hold the command endpoint
     # across a domain reload. Start its typed asynchronous job and poll status.
     $resultPath = Join-Path $env:USERPROFILE 'AppData\LocalLow\DefaultCompany\PCG_Bike_Unity\TestResults.xml'
@@ -528,8 +585,10 @@ function Invoke-StreetBuildingPipelineTests {
     $asyncOption = if ($runCommand -eq 'test run') { '--async-tests' } else { '--async_tests' }
     $runText = (& unity command --caller plugin --skill unity-cli --project-path $projectRoot $runCommand --mode editor `
         $filterOption assembly --filter $assembly $asyncOption true --timeout 900 --json | Out-String)
+    Assert-StreetBuildingHarsRun
     $reply = Convert-PcgUnityReply $runText $LASTEXITCODE 'test_run'
     if (-not $reply.success) {
+        Assert-StreetBuildingHarsRun -AbortReason 'Pipeline test launch failed after HARS guard activation.'
         throw 'StreetBuilding Pipeline EditMode test invocation failed.'
     }
     $requiresFreshXml = [string]::IsNullOrWhiteSpace($runText)
@@ -543,9 +602,11 @@ function Invoke-StreetBuildingPipelineTests {
         # XML guards below may continue for partial or stale files. Check here
         # as well so those branches cannot bypass the transport retry bound.
         if ($transportFailures -ge 3) {
+            Assert-StreetBuildingHarsRun -AbortReason 'Pipeline test status unavailable after 3 attempts.'
             throw "StreetBuilding Pipeline EditMode test status failed after 3 read-only attempts: $pollError"
         }
         Start-Sleep -Seconds 1
+        Assert-StreetBuildingHarsRun
         $poll = $null
         $pollError = $null
         try {
@@ -554,6 +615,7 @@ function Invoke-StreetBuildingPipelineTests {
             if (-not $poll.success) { $pollError = $poll.errors -join ' ' }
         }
         catch { $pollError = $_.Exception.Message }
+        Assert-StreetBuildingHarsRun
         if ($pollError) {
             $transportFailures++
             $status = [pscustomobject]@{ status = 'transport_unavailable' }
@@ -577,7 +639,7 @@ function Invoke-StreetBuildingPipelineTests {
                     # The writer truncates the file before replacing its XML.
                     # An incomplete read is not a result; keep polling the
                     # typed job and require the same complete acceptance below.
-                    $resultText = Get-Content -LiteralPath $resultPath -Raw
+                    $resultText = Get-Content -LiteralPath $resultPath -Raw -Encoding UTF8
                     if ([string]::IsNullOrWhiteSpace($resultText)) { continue }
                     try { [xml]$xml = $resultText }
                     catch { continue }
@@ -603,6 +665,7 @@ function Invoke-StreetBuildingPipelineTests {
                         @($cases | Where-Object { $_.GetAttribute('result') -ne 'Passed' }).Count -eq 0 -and
                         (($actual -join '|') -eq ($expected -join '|'))
                     if ($allPassed) {
+                        Assert-StreetBuildingHarsRun -Accept
                         if ($status.status -eq 'completed') {
                             $verifiedXml = $true
                             break
@@ -621,9 +684,14 @@ function Invoke-StreetBuildingPipelineTests {
             }
         }
         if ($transportFailures -ge 3) {
+            Assert-StreetBuildingHarsRun -AbortReason 'Pipeline test status unavailable after 3 attempts.'
             throw "StreetBuilding Pipeline EditMode test status failed after 3 read-only attempts: $pollError"
         }
     } while ($waitingForXml -and [DateTime]::UtcNow -lt $deadline)
+    if ($waitingForXml -and $status.status -in @('running', 'transport_unavailable')) {
+        Assert-StreetBuildingHarsRun -AbortReason 'Pipeline timed out before confirming test completion.'
+    }
+    Assert-StreetBuildingHarsRun
     if ($status.status -ne 'completed') {
         throw "StreetBuilding Pipeline EditMode tests ended with status '$($status.status)'."
     }
@@ -637,6 +705,7 @@ function Invoke-StreetBuildingPipelineTests {
             ForEach-Object { "{0}: {1}" -f $_.FullName, $_.Message })
         throw "StreetBuilding Pipeline EditMode contracts failed: $($failures -join '; ')"
     }
+    Assert-StreetBuildingHarsRun -Accept
     Write-Step 'PASS' "StreetBuilding Pipeline EditMode contracts: $($summary.passed) passed"
 }
 
@@ -716,7 +785,7 @@ try {
             (Get-FileHash -LiteralPath $candidate.hda -Algorithm SHA256).Hash.ToLowerInvariant() -ne $candidate.sha256) {
             throw 'Validated candidate HDA hash changed before Unity tests.'
         }
-        Invoke-StreetBuildingPipelineTests -CandidateHda $candidate.hda
+        Invoke-StreetBuildingPipelineTests -CandidateHda $candidate.hda -Coverage $streetBuildingContract.unity_editmode
     }
     if ($Module -eq 'CityRoad') {
         Invoke-Hython -Arguments @(
@@ -757,7 +826,7 @@ try {
     Assert-UnityReady -Snapshot $unityCurrent
     if ($Module -eq 'StreetBuilding') {
         Assert-UnityAssetOnly -Snapshot $unityCurrent
-        Invoke-StreetBuildingPipelineTests
+        Invoke-StreetBuildingPipelineTests -Coverage $streetBuildingContract.unity_editmode
         $unityCurrent = Wait-UnityReady
     }
     else {

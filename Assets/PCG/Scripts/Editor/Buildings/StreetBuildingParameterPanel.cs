@@ -66,8 +66,8 @@ namespace PCGBike.Editor.Buildings
                             EditorGUILayout.LabelField(row.ToString(), EditorStyles.wordWrappedMiniLabel);
                 }
             }
-            bool policyAvailable = asset != null && StreetBuildingInstanceParameters.Exists(asset, StreetBuildingGenerationPolicy.Parameter)
-                && StreetBuildingInstanceParameters.Exists(asset, StreetBuildingGenerationPolicy.SequenceParameter);
+            bool policyAvailable = state.Valid && Has(StreetBuildingGenerationPolicy.Parameter)
+                && Has(StreetBuildingGenerationPolicy.SequenceParameter);
             bool cookAllowed = asset != null && CanCook(asset);
             if (asset != null && state.Valid && !cookAllowed)
                 EditorGUILayout.HelpBox("可继续编辑参数。Houdini Engine 的设置要求启用建筑后再生成。", MessageType.Info);
@@ -78,6 +78,9 @@ namespace PCGBike.Editor.Buildings
                     catch (Exception exception) { StreetBuildingPanelState.Fail(owner, exception.Message); }
                 }
             if (asset == null || asset.Parameters == null) { EditorGUILayout.HelpBox("缺少 HDA 实例，生成参数不可编辑。", MessageType.Info); return; }
+            if (!state.Valid) return;
+            if (!Has("sb_unity_authoring_hint"))
+                EditorGUILayout.HelpBox("当前会话载入旧版 HDA。使用 Houdini Engine 组件的 Rebuild 更新原生参数页。", MessageType.Info);
             if (!policyAvailable)
             {
                 EditorGUILayout.HelpBox("当前实例定义尚未包含区间／候选配置，请更新 HDA definition 并 Rebuild 实例。", MessageType.Warning);
@@ -125,8 +128,9 @@ namespace PCGBike.Editor.Buildings
 
         private void DrawRandom()
         {
-            if (!StreetBuildingInstanceParameters.Exists(asset, "random_algorithm")) return;
-            if (!StreetBuildingRandom.Enabled(asset))
+            if (!Has("random_algorithm")) return;
+            // 界面只使用已观察值，显式生成仍读取 HAPI 中的真实算法。
+            if (I("random_algorithm", 1) != 2)
             {
                 EditorGUILayout.HelpBox("当前使用原采样算法。启用 V2 后，下一次主动生成将使用独立随机流；已有结果保留。", MessageType.None);
                 if (GUILayout.Button("启用随机算法 V2")) { StreetBuildingRandom.Upgrade(asset); policyHash = null; }
@@ -244,16 +248,13 @@ namespace PCGBike.Editor.Buildings
         }
         private void Dimension(string name, string label)
         {
-            var cached = asset.Parameters.GetParameter(name);
-            var current = StreetBuildingPanelState.Get(author);
-            bool known = cached?._floatValues?.Length > 0 || current.Valid && current.Current.Any(r => r.name == name);
-            if (!known)
+            if (!Has(name))
             { EditorGUILayout.LabelField(label + "（格）", "尚未读取；请恢复实例连接"); return; }
             float width = author.ResolveStyle()?.CellWidth ?? 0;
             if (width <= 0 || float.IsNaN(width) || float.IsInfinity(width))
             { EditorGUILayout.LabelField(label + "（格）", "格宽不可用；请指定有效素材规格"); return; }
             float cells = Mathf.Max(2, Mathf.RoundToInt(F(name) / width));
-            var info = asset.Parameters.GetParameter(name)?._parmInfo;
+            var info = StreetBuildingPanelState.ParameterInfo(author, name);
             int upper = info.HasValue && info.Value.hasMax ? Mathf.Max(2, Mathf.FloorToInt(info.Value.max / width)) : 50;
             DrawRange(name, label + "（格）", cells, cells, 2, upper, true);
         }
@@ -261,7 +262,7 @@ namespace PCGBike.Editor.Buildings
         {
             const string mode = StreetBuildingGenerationPolicy.ArcadeModeParameter;
             const string frontage = StreetBuildingGenerationPolicy.ArcadeFrontageParameter;
-            if (asset.Parameters.GetParameter(mode) != null)
+            if (Has(mode))
             {
                 Popup(mode, "首层形式", new[] { "普通", "骑楼" }, showLastValue: false);
                 if (CandidateIncludes(mode, 1))
@@ -390,7 +391,7 @@ namespace PCGBike.Editor.Buildings
                 && Fold("referenceAttachmentDiagnostics", "完整附件：上次成功生成结果", false))
                 EditorGUILayout.HelpBox(state.ReferenceDiagnosticText, MessageType.None);
         }
-        private bool Has(string name) => StreetBuildingInstanceParameters.Exists(asset, name);
+        private bool Has(string name) => StreetBuildingPanelState.ParameterInfo(author, name).HasValue;
         private void AttachmentFaces(string name)
         {
             int raw = StreetBuildingGenerationPolicy.Find(policy, name)?.mask ?? I(name), mask = raw & 12;
@@ -543,7 +544,7 @@ namespace PCGBike.Editor.Buildings
             int low = key == "entrance_count" && mode == 0 ? I(max) : key == "shopfront_count" && mode == 0 ? I(key) : I(min);
             if (mode == 0 && (key is "water_tower_count" or "chimney_count")) low = I(key);
             int high = mode == 1 ? I(max) : low;
-            var p = asset.Parameters.GetParameter(max)?._parmInfo;
+            var p = StreetBuildingPanelState.ParameterInfo(author, max);
             int boundMin = p.HasValue && p.Value.hasMin ? Mathf.RoundToInt(p.Value.min) : 0;
             int boundMax = p.HasValue && p.Value.hasMax ? Mathf.RoundToInt(p.Value.max) : 64;
             DrawRange(key, label, low, high, boundMin, boundMax, true);
@@ -552,11 +553,10 @@ namespace PCGBike.Editor.Buildings
         private int I(string name, int fallback = 0)
         {
             var p = asset?.Parameters?.GetParameter(name);
+            if (p?._parmInfo.type == HAPI_ParmType.HAPI_PARMTYPE_TOGGLE) return p._toggle ? 1 : 0;
+            if (p?._parmInfo.type == HAPI_ParmType.HAPI_PARMTYPE_MULTIPARMLIST) return p._parmInfo.instanceCount;
             if (p?._intValues?.Length > 0) return p._intValues[0];
-            if (p != null && p._parmInfo.type == HAPI_ParmType.HAPI_PARMTYPE_TOGGLE) return p._toggle ? 1 : 0;
-            if (p != null && p._parmInfo.type == HAPI_ParmType.HAPI_PARMTYPE_MULTIPARMLIST) return p._parmInfo.instanceCount;
-            var row = StreetBuildingPanelState.Get(author).Current.Find(r => r.name == name);
-            return row != null && int.TryParse(row.value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) ? value : fallback;
+            return StreetBuildingPanelState.ObservedInt(author, name, fallback);
         }
         private float F(string name, float fallback = 0)
         {
@@ -573,14 +573,14 @@ namespace PCGBike.Editor.Buildings
         }
         private void Int(string name, string label)
         {
-            var p = asset.Parameters.GetParameter(name)?._parmInfo;
+            var p = StreetBuildingPanelState.ParameterInfo(author, name);
             int lower = name == "layout_seed" ? -1 : p.HasValue && p.Value.hasMin ? Mathf.RoundToInt(p.Value.min) : 0;
             int upper = name == "layout_seed" ? 999999 : p.HasValue && p.Value.hasMax ? Mathf.RoundToInt(p.Value.max) : Mathf.Max(20, I(name) + 20);
             DrawRange(name, label, I(name), I(name), lower, upper, true);
         }
         private void Float(string name, string label)
         {
-            var p = asset.Parameters.GetParameter(name)?._parmInfo;
+            var p = StreetBuildingPanelState.ParameterInfo(author, name);
             float lower = p.HasValue && p.Value.hasMin ? p.Value.min : 0;
             float upper = p.HasValue && p.Value.hasMax ? p.Value.max : Mathf.Max(1, F(name) * 2);
             DrawRange(name, label, F(name), F(name), lower, upper, false);

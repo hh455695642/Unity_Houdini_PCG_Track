@@ -1,6 +1,7 @@
 #if UNITY_EDITOR
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using HoudiniEngineUnity;
 using UnityEngine;
@@ -181,8 +182,10 @@ namespace PCGBike.Editor.Buildings
 
         // 只比较启用候选可用的请求；切换到其他造型后，收起字段不影响 Bake 验收。
         internal static string SetbackRequestSignature(string json)
+            => SetbackSignature(Parse(json));
+
+        private static string SetbackSignature(Data data)
         {
-            var data = Parse(json);
             int mask = Find(data, SetbackModeParameter)?.mask ?? 1;
             if (mask == 1) return string.Empty;
             return string.Join("\n", data.rules
@@ -190,6 +193,72 @@ namespace PCGBike.Editor.Buildings
                     .Any(mode => (mask & (1 << mode)) != 0 && SetbackFieldActive(rule.name, mode)))
                 .OrderBy(rule => rule.name, StringComparer.Ordinal)
                 .Select(rule => FormattableString.Invariant($"{rule.name}|{rule.kind}|{rule.mask}|{rule.min:R}|{rule.max:R}")));
+        }
+
+        // 只读提交时的实际分支。签名不填默认值、不抽样，也不把审计结果写回 HDA。
+        // 退台由 SOP 单独求值，附件等分组重抽不能替它确认新的退台请求。
+        internal static string RequestSignature(string json, IReadOnlyDictionary<string, string> inputs, out string setback)
+        {
+            var data = Parse(json);
+            setback = SetbackSignature(data);
+            string Value(string name) => inputs.TryGetValue(name, out var value) ? value : "";
+            int Read(string name) => int.TryParse(Value(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) ? n : 0;
+            bool external = Value("site_source_auto") == "0" ? Read("site_source") == 1 : Read("__input0_connected") != 0;
+            bool commercial = Read("ground_floor_use") != 1;
+            bool Active(string name)
+            {
+                if (IsSetbackField(name) || !CanSampleField(name, Read)) return false;
+                if (name.StartsWith("attachment_override_", StringComparison.Ordinal) && !inputs.ContainsKey(name)) return false;
+                if (name is "building_width" or "building_depth") return !external;
+                if (name is "l_notch_width_cells" or "l_notch_depth_cells")
+                    return Read("massing_shape") == 1 && Read("l_notch_units") == 1;
+                if (name == "l_notch_side") return Read("massing_shape") == 1;
+                if (name == "parapet_height") return Read("parapet_enabled") != 0;
+                if (name == "corner_street_side") return Read("corner_building") != 0;
+                if (name == "residential_door_enabled") return Read("ground_floor_use") != 2;
+                if (name is "entrance_count" or "shopfront_control" or FacesKey) return commercial;
+                if (name == "shopfront_count") return commercial && Read("shopfront_control") == 0;
+                if (name == "shopfront_ratio") return commercial && Read("shopfront_control") == 1;
+                if (name is "window_count" or "facade_rhythm") return Read("floor_count") > 1;
+                if (!name.StartsWith("facade_override_", StringComparison.Ordinal)) return true;
+                int n = name.Length;
+                while (n > 0 && char.IsDigit(name[n - 1])) n--;
+                string row = name.Substring(n);
+                int first = Read("facade_override_floor_start" + row), last = Read("facade_override_floor_end" + row);
+                bool ground = commercial && first <= 1 && last >= 1;
+                bool upper = Math.Max(first, 2) <= Math.Min(last, Read("floor_count"));
+                return name.Contains("shopfront") ? ground : name.Contains("window") ? upper : ground || upper;
+            }
+
+            var lines = new List<string>();
+            foreach (var r in data.rules.Where(r => Active(r.name)).OrderBy(r => r.name, StringComparer.Ordinal))
+            {
+                // 同时核对本次实际写入值，避免普通 Recook 在请求未变、采用值漂移时错误放行。
+                string actual = Value(r.name);
+                if (r.name is "building_width" or "building_depth" || r.name == ArcadeDepthParameter && r.unit == ArcadeCellsUnit)
+                    actual += "@" + Value("__material_cell_width");
+                if (r.kind == "quantity" && QuantityFields(r, out var min, out var max, out var mode))
+                {
+                    actual = Read(mode) == 1 ? Value(min) + ".." + Value(max)
+                        : r.name == "entrance_count" ? Value(max)
+                        : r.name is "shopfront_count" or "water_tower_count" or "chimney_count" ? Value(r.name) : Value(min);
+                }
+                if (r.name == FacesKey) actual = string.Concat(Enumerable.Range(0, 4).Select(i => Value("shopfront_face_" + i)));
+                int mask = r.kind == "attachment_faces" ? r.mask & 12 : r.mask;
+                if (r.name == FacesKey && Read("random_algorithm") == 2 && Read("rear_facade_mode") == 0) mask &= 7;
+                string requested = r.kind is "number" or "quantity"
+                    ? FormattableString.Invariant($"{r.min:R}..{r.max:R}|{r.unit}") : mask.ToString(CultureInfo.InvariantCulture);
+                lines.Add($"{r.name}|{r.kind}|{requested}|{actual}");
+            }
+            if (lines.Count == 0) return string.Empty;
+            // 生成上下文参与 Unity 侧显式求值。原生布局种子仍由普通 Cook 直接生效。
+            if (Read("random_algorithm") == 2)
+            {
+                lines.Add($"v2|{Value("random_instance_id")}|{Value("random_seed")}|{Value("random_feasible")}|{Value("variation_seed")}");
+                foreach (string group in StreetBuildingRandom.Groups) lines.Add(group + "=" + Value("random_seq_" + group));
+            }
+            else lines.Add("v1|" + Value(SequenceParameter));
+            return string.Join("\n", lines);
         }
 
         internal static void Set(HEU_HoudiniAsset asset, Rule rule)
@@ -538,7 +607,7 @@ namespace PCGBike.Editor.Buildings
             float cellWidth = asset.GetComponentInParent<PCGBike.Buildings.StreetBuildingAuthoring>(true)?.ResolveStyle()?.CellWidth ?? 0;
             if (!float.IsFinite(cellWidth) || cellWidth <= 0) throw new InvalidOperationException("素材格宽不可用。");
             bool external = Int(asset, "site_source_auto", 1) != 0
-                ? asset.GetInputNodeByIndex(0)?.GetConnectedInputCount() > 0 : Int(asset, "site_source") == 1;
+                ? StreetBuildingBakeInputs.HasSource(asset.GetInputNodeByIndex(0)) : Int(asset, "site_source") == 1;
             if (!external)
             {
                 DimensionV2(asset, data, "building_width", "l_notch_width_cells", cellWidth, context);
@@ -619,7 +688,12 @@ namespace PCGBike.Editor.Buildings
             StreetBuildingInstanceParameters.SetString(asset, Parameter, JsonUtility.ToJson(data));
             // V2 由 SOP 在实际地块、楼层和 L 形缺口上筛选候选。实例策略继续保存原请求。
             if (StreetBuildingInstanceParameters.Exists(asset, SetbackUsePolicyParameter))
-                StreetBuildingInstanceParameters.SetInt(asset, SetbackUsePolicyParameter, sampleSetback ? 1 : 0);
+            {
+                // 原生和候选均固定关闭时，两条路径都输出 v1|disabled。避免 Cook 后清零
+                // 临时开关，让紧接着的第一次附件重抽也可复用已完成的立面。
+                bool alreadyOff = Find(data, SetbackModeParameter)?.mask == 1 && Int(asset, SetbackModeParameter) == 0;
+                StreetBuildingInstanceParameters.SetInt(asset, SetbackUsePolicyParameter, sampleSetback && !alreadyOff ? 1 : 0);
+            }
         }
 
         private static void DimensionV2(HEU_HoudiniAsset asset, Data data, string name, string notchName, float cellWidth, StreetBuildingRandom.Context context)
@@ -662,11 +736,8 @@ namespace PCGBike.Editor.Buildings
             }
         }
 
-        private static void WriteQuantity(HEU_HoudiniAsset asset, Rule rule)
+        private static bool QuantityFields(Rule rule, out string minName, out string maxName, out string modeName)
         {
-            int lo = Mathf.RoundToInt(rule.min), hi = Mathf.RoundToInt(rule.max);
-            if (lo > hi) throw new InvalidOperationException("无效数量范围：" + rule.name);
-            string minName, maxName, modeName;
             if (rule.name == "entrance_count") { minName = "entrance_count_min"; maxName = "entrance_count_max"; modeName = "ground_quantity_mode"; }
             else if (rule.name == "shopfront_count") { minName = "shopfront_count_min"; maxName = "shopfront_count_max"; modeName = "shopfront_quantity_mode"; }
             else if (rule.name == "window_count") { minName = "window_count_min"; maxName = "window_count_max"; modeName = "facade_layout_mode"; }
@@ -676,7 +747,15 @@ namespace PCGBike.Editor.Buildings
             { string row = rule.name.Substring("facade_override_shopfront_".Length); minName = "facade_override_shopfront_min" + row; maxName = "facade_override_shopfront_max" + row; modeName = "facade_override_layout_mode" + row; }
             else if (rule.name.StartsWith("facade_override_window_", StringComparison.Ordinal))
             { string row = rule.name.Substring("facade_override_window_".Length); minName = "facade_override_window_min" + row; maxName = "facade_override_window_max" + row; modeName = "facade_override_layout_mode" + row; }
-            else return;
+            else { minName = maxName = modeName = null; return false; }
+            return true;
+        }
+
+        private static void WriteQuantity(HEU_HoudiniAsset asset, Rule rule)
+        {
+            int lo = Mathf.RoundToInt(rule.min), hi = Mathf.RoundToInt(rule.max);
+            if (lo > hi) throw new InvalidOperationException("无效数量范围：" + rule.name);
+            if (!QuantityFields(rule, out var minName, out var maxName, out var modeName)) return;
             if (!StreetBuildingInstanceParameters.Exists(asset, minName)) return;
             StreetBuildingInstanceParameters.SetInt(asset, minName, lo);
             StreetBuildingInstanceParameters.SetInt(asset, maxName, hi);

@@ -321,7 +321,7 @@ def _validate_three_level_layout(core: hou.Node, contract: dict[str, Any]) -> di
     # V52 adds a separately validated building branch beside the unchanged V46 road overview.
     # Keep the original membership/connection/box checks exact for every original road node.
     direct_all = list(core.children())
-    extension = {"CR_BUILDINGS": "subnet", "OUT_STREET_BUILDINGS": "output"}
+    extension = {"CR_BUILDINGS": "subnet", "OUT_STREET_BUILDINGS": "output", "CR_BLOCK_INTERIORS": "subnet", "OUT_BLOCK_INTERIORS": "output"}
     for name, node_type in extension.items():
         node = core.node(name)
         require(node is not None and node.type().name() == node_type and node.comment().strip(),
@@ -2378,6 +2378,7 @@ def validate_asset(asset: hou.Node, require_locked: bool = False) -> dict[str, A
         "city_park_decoupled": validate_citypark_decoupled(asset, core),
         "v51_restore_generation": validate_v51_restore_generation(asset, core),
         "v52_streetbuilding_placement": importlib.reload(__import__('validate_cityroad_frontage')).validate(asset),
+        "block_interiors": importlib.reload(__import__("validate_cityroad_block_interiors")).validate(asset),
         "v56_straight_gap_range": importlib.reload(__import__('validate_cityroad_gap_range')).validate(asset),
         "v57_street_layout_ranges": importlib.reload(__import__('validate_cityroad_layout_ranges')).validate(asset),
         "v7_v8_v9": validate_v7_v8_v9(asset, core) if has_input else skipped,

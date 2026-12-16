@@ -934,7 +934,7 @@ namespace PCG.CityRoad.Editor
         // and meshes intact when previewing or cloning through the existing Bake workflow.
         internal static bool IsBuildingOutput(Transform transform)
         {
-            return IsUnderNamedOutput(transform, "OUT_STREET_BUILDINGS");
+            return IsUnderNamedOutput(transform, "OUT_STREET_BUILDINGS") || IsUnderNamedOutput(transform, "OUT_BLOCK_INTERIORS");
         }
 
         private static string GetHierarchyPath(Transform transform)

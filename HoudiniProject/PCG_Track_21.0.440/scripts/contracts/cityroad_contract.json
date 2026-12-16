@@ -353,6 +353,7 @@
     "OUT_STREET_TREE_PITS"
   ],
   "contract_ids": [
+    "CityRoad.V58.ClosedBlockInteriors",
     "CityRoad.Interface.Public",
     "CityRoad.Network.Outputs",
     "CityRoad.Phase13.ShadingAndChunks",

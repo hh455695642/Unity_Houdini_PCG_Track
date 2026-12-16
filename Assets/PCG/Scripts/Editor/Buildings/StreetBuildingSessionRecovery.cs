@@ -29,15 +29,8 @@ namespace PCGBike.Editor.Buildings
             var inputNodes = (List<HEU_InputNode>)typeof(HEU_HoudiniAsset).GetMethod("GetInputNodes", PrivateInstance).Invoke(asset, null);
             var inputs = inputNodes.Where(i => i != null).ToDictionary(i => i, i => EditorJsonUtility.ToJson(i));
             var inputReferences = inputNodes.Where(i => i != null).ToDictionary(i => i, StreetBuildingInstanceParameters.CaptureReferences);
-            var rows = new List<StreetBuildingPanelInput>();
-            foreach (var p in asset.Parameters.GetParameters().Where(p => StreetBuildingPanelState.IsInput(p._name)))
-            {
-                string value = p._parmInfo.type == HAPI_ParmType.HAPI_PARMTYPE_MULTIPARMLIST ? p._parmInfo.instanceCount.ToString()
-                    : p._parmInfo.type == HAPI_ParmType.HAPI_PARMTYPE_TOGGLE ? (p._toggle ? "1" : "0")
-                    : p._floatValues?.Length > 0 ? p._floatValues[0].ToString("R", System.Globalization.CultureInfo.InvariantCulture)
-                    : p._intValues?.Length > 0 ? p._intValues[0].ToString() : null;
-                if (value != null) rows.Add(new StreetBuildingPanelInput { name = p._name, value = value, floating = p._floatValues?.Length > 0 });
-            }
+            // 保存的原生预设包含隐藏字段。只有从旧 Inspector 留下的可见缓存需要补交。
+            var rows = StreetBuildingPanelState.CachedInputs(asset.Parameters);
             HEU_SessionBase session = null; int created = -1;
             try
             {
@@ -70,7 +63,8 @@ namespace PCGBike.Editor.Buildings
                         throw new InvalidOperationException("无法恢复覆盖条数。");
                 foreach (var row in rows.Where(r => r.name != "facade_overrides" && r.name != "attachment_overrides"))
                 {
-                    bool written = row.floating ? session.SetParamFloatValue(created, row.name, 0,
+                    bool written = row.textual ? session.SetParamStringValue(created, row.name, row.value, 0)
+                        : row.floating ? session.SetParamFloatValue(created, row.name, 0,
                             float.Parse(row.value, System.Globalization.CultureInfo.InvariantCulture))
                         : session.SetParamIntValue(created, row.name, 0, int.Parse(row.value));
                     if (!written) throw new InvalidOperationException("无法恢复参数：" + row.name);

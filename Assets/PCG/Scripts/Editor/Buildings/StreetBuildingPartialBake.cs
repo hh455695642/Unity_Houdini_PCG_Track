@@ -48,14 +48,16 @@ namespace PCGBike.Editor.Buildings
             if (asset != null) StreetBuildingPipeBake.Attach(asset);
             if (asset == null || asset.LastCookResult != HEU_AssetCookResultWrapper.SUCCESS)
                 throw new InvalidOperationException("请先成功应用风格并 Cook，再执行 Bake。");
+            if (asset.CookStatus != HEU_AssetCookStatusWrapper.NONE)
+                throw new InvalidOperationException("建筑仍在生成，不能验证正式 Bake 输出。");
+
+            // V1/V2、新建与更新共用同一次现场读取。读失败时旧的成功哈希没有证明力。
+            StreetBuildingPanelState.ObserveForBake(authoring);
+            var state = StreetBuildingPanelState.Get(authoring);
+            EnsureCurrentResult(state);
+            StreetBuildingPanelState.EnsurePolicyCanBake(asset, authoring);
             EnsureSetbackCanBake(asset, authoring);
-            if (StreetBuildingRandom.Enabled(asset))
-            {
-                StreetBuildingPanelState.Observe(authoring);
-                var state = StreetBuildingPanelState.Get(authoring);
-                if (state.Cooking || state.Requested || state.NeedsResultValidation || state.Result == null || state.Result.inputHash != state.CurrentHash)
-                    throw new InvalidOperationException("当前随机配置尚未成功生成验证，请更新结果后 Bake。");
-            }
+            StreetBuildingBakeBudget.EnsureCanBake(asset);
             var compiled = StreetBuildingStyleCompiler.Compile(authoring.ResolveStyle());
             if (compiled.Sha256 != authoring.LastAppliedPayloadSha256)
                 throw new InvalidOperationException("风格已变化，请重新应用后 Bake。");
@@ -73,12 +75,20 @@ namespace PCGBike.Editor.Buildings
             EnsureStyle3CanBake(asset, authoring);
         }
 
+        internal static void EnsureCurrentResult(StreetBuildingPanelState.State state)
+        {
+            if (!state.Valid || state.Cooking || state.Requested || state.NeedsResultValidation
+                || !string.IsNullOrEmpty(state.Error) || state.Result == null
+                || state.Result.ruleRevision != StreetBuildingPanelState.RuleRevision
+                || string.IsNullOrEmpty(state.CurrentHash) || state.Result.inputHash != state.CurrentHash)
+                throw new InvalidOperationException("无法确认当前建筑请求与已生成结果一致，请检查连接并重新生成后 Bake。");
+        }
+
         private static void EnsureSetbackCanBake(HEU_HoudiniAsset asset, StreetBuildingAuthoring authoring)
         {
             var state = StreetBuildingPanelState.Get(authoring);
             if (!StreetBuildingPanelState.HasSetbackRequest(asset) && state.Result?.setbackApplied != true
                 && string.IsNullOrEmpty(state.Result?.setbackRequest)) return;
-            StreetBuildingPanelState.Observe(authoring);
             if (!state.Valid || state.Cooking || state.Requested || state.NeedsResultValidation
                 || state.Result == null || state.Result.inputHash != state.CurrentHash)
                 throw new InvalidOperationException("上层退台配置尚未成功生成验证，请更新结果后 Bake。");
@@ -93,21 +103,19 @@ namespace PCGBike.Editor.Buildings
 
         private static void EnsureStyle3CanBake(HEU_HoudiniAsset asset, StreetBuildingAuthoring authoring)
         {
-            if (asset.CookStatus != HEU_AssetCookStatusWrapper.NONE)
-                throw new InvalidOperationException("建筑仍在生成，不能验证正式 Bake 输出。");
             bool requested = StreetBuildingPanelState.HasStyle3Request(asset);
             string report = ReadBakeDetail(asset, "style3_attachment_diagnostics", "壁灯／阳台");
             string hosts = ReadBakeDetail(asset, "style3_balcony_host_diagnostics", "壁灯／阳台");
             // Default-off old styles produce no new metadata; keep their existing contract.
             if (!requested && string.IsNullOrEmpty(report) && string.IsNullOrEmpty(hosts)) return;
-            StreetBuildingPanelState.Observe(authoring);
+            // 先给出当前输出的具体缺件原因。正式 Bake 入口已独立校验请求与结果的一致性。
+            int expectedPairs = ValidateStyle3BakeReports(report, hosts, requested);
             var state = StreetBuildingPanelState.Get(authoring);
             // A stale successful native Cook is not proof that subsequently edited
             // Style3 requests were generated. Reuse the existing input/result hash.
             if (!state.Valid || state.Cooking || state.Requested || state.NeedsResultValidation
                 || state.Result == null || state.Result.inputHash != state.CurrentHash)
                 throw new InvalidOperationException("壁灯／阳台配置尚未成功生成验证，请更新结果后 Bake。");
-            int expectedPairs = ValidateStyle3BakeReports(report, hosts, requested);
             VerifyBalconyPairOutputs(asset, expectedPairs);
         }
 

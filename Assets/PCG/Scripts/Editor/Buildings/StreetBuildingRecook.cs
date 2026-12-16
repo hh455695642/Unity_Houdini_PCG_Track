@@ -27,37 +27,99 @@ namespace PCGBike.Editor.Buildings
         private static readonly Dictionary<HEU_HoudiniAsset, StreetBuildingRandom.Group> ArmedGeneration = new();
         private static readonly Dictionary<HEU_HoudiniAsset, (int Min, int Max)> ObservedDoors = new();
         private static readonly Dictionary<HEU_HoudiniAsset, Dictionary<string, int>> RebuildInts = new();
+        private const string AssetPath = "Assets/PCG/HDA/City/StreetBuilding.hda";
+        private const string AssetOperator = "pcgbike::StreetBuilding::1.0";
         private static int suppress;
+        private static bool attachmentQueued;
+        private static double nextSelectionProbe;
         internal static void ArmRandomGroup(HEU_HoudiniAsset asset, StreetBuildingRandom.Group group) => ArmedGeneration[asset] = group;
         internal static void DisarmGeneration(HEU_HoudiniAsset asset) => ArmedGeneration.Remove(asset);
         public static IDisposable Suppress() { suppress++; return new Scope(); }
         private sealed class Scope : IDisposable { public void Dispose() { suppress--; } }
         static StreetBuildingRecook()
         {
-            EditorApplication.delayCall += Attach;
-            EditorApplication.hierarchyChanged += Attach;
-            // 场景重开后立即绑定新反序列化的事件，避免首次独立 Recook 越过项目桥接。
-            EditorSceneManager.sceneOpened += (_, __) => Attach();
+            QueueSceneAttachments();
+            EditorApplication.hierarchyChanged += QueueSceneAttachments;
+            EditorApplication.update += AttachSceneInstances;
+            Selection.selectionChanged += AttachSelection;
+            // 重开后先绑定已有实例的 Cook 事件，再补齐没有面板的实例。
+            EditorSceneManager.sceneOpened += (_, __) =>
+            {
+                Attach();
+                QueueSceneAttachments();
+            };
         }
+        private static void QueueSceneAttachments() => attachmentQueued = true;
+
+        private static void AttachSelection()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) return;
+            var selected = Selection.activeGameObject;
+            if (selected == null || selected.GetComponent<StreetBuildingAuthoring>() != null) return;
+            // HEU 的拖放入口会选中新建对象。即使原生初始化仍在队列，也先装好编辑入口。
+            var author = EnsureAuthoring(selected.GetComponent<HEU_HoudiniAssetRoot>());
+            if (author != null) Bind(author);
+        }
+
+        private static void AttachSceneInstances()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) return;
+            // 导入与场景切换可能合并选中通知。仅补查选中的根对象，空闲时不扫描场景。
+            if (EditorApplication.timeSinceStartup >= nextSelectionProbe)
+            {
+                nextSelectionProbe = EditorApplication.timeSinceStartup + .25;
+                AttachSelection();
+            }
+            if (!attachmentQueued) return;
+            attachmentQueued = false;
+            foreach (var root in Resources.FindObjectsOfTypeAll<HEU_HoudiniAssetRoot>())
+                EnsureAuthoring(root);
+            Attach();
+        }
+
+        internal static StreetBuildingAuthoring EnsureAuthoring(HEU_HoudiniAssetRoot root)
+        {
+            if (root == null || EditorUtility.IsPersistent(root) || !root.gameObject.scene.isLoaded
+                || EditorSceneManager.IsPreviewScene(root.gameObject.scene)
+                || PrefabStageUtility.GetPrefabStage(root.gameObject) != null)
+                return null;
+
+            var asset = root.HoudiniAsset;
+            if (asset == null || asset.RootGameObject != root.gameObject) return null;
+            // 拖入时操作符尚未载入。正式资产路径可在首次原生初始化之前识别。
+            if (!IsStreetBuilding(asset)) return null;
+
+            return root.GetComponent<StreetBuildingAuthoring>()
+                ?? Undo.AddComponent<StreetBuildingAuthoring>(root.gameObject);
+        }
+
+        internal static bool IsStreetBuilding(HEU_HoudiniAsset asset)
+            => asset != null && (asset.AssetOpName == AssetOperator
+                || asset.AssetOpName == "pcgbike::Object/StreetBuilding::1.0"
+                || string.Equals(asset.AssetPath?.Replace('\\', '/'), AssetPath, StringComparison.OrdinalIgnoreCase));
+
         public static void Attach()
         {
             foreach (var author in Resources.FindObjectsOfTypeAll<StreetBuildingAuthoring>())
-            {
-                if (!author.gameObject.scene.IsValid()) continue;
-                var asset = author.GetComponent<HEU_HoudiniAssetRoot>()?.HoudiniAsset;
-                if (asset == null) continue;
-                if (!ObservedDoors.ContainsKey(asset)) ObservedDoors[asset] = DoorValues(asset);
-                asset.PreAssetEvent.RemoveListener(BeforeCook); asset.PreAssetEvent.AddListener(BeforeCook);
-                asset.CookedDataEvent.RemoveListener(AfterCook); asset.CookedDataEvent.AddListener(AfterCook);
-                asset.ReloadDataEvent.RemoveListener(AfterReload); asset.ReloadDataEvent.AddListener(AfterReload);
-            }
+                if (author.gameObject.scene.IsValid()) Bind(author);
+        }
+
+        private static void Bind(StreetBuildingAuthoring author)
+        {
+            var asset = author.GetComponent<HEU_HoudiniAssetRoot>()?.HoudiniAsset;
+            if (asset == null) return;
+            if (!ObservedDoors.ContainsKey(asset)) ObservedDoors[asset] = DoorValues(asset);
+            asset.PreAssetEvent.RemoveListener(BeforeCook); asset.PreAssetEvent.AddListener(BeforeCook);
+            asset.CookedDataEvent.RemoveListener(AfterCook); asset.CookedDataEvent.AddListener(AfterCook);
+            asset.ReloadDataEvent.RemoveListener(AfterReload); asset.ReloadDataEvent.AddListener(AfterReload);
         }
         // Rebuild replaces the HAPI node and event cache. Synchronize materials
         // after HEU finishes restoring its preset; never overwrite instance quotas.
         private static void AfterReload(HEU_ReloadEventData data)
         {
-            if (suppress != 0 || !data.CookSuccess) return;
             var asset = data.Asset;
+            StreetBuildingPanelState.InvalidateSchema(asset);
+            if (suppress != 0 || !data.CookSuccess) return;
             if (RebuildInts.Remove(asset, out var values))
                 foreach (var pair in values)
                     if (StreetBuildingInstanceParameters.Exists(asset, pair.Key))
@@ -65,7 +127,8 @@ namespace PCGBike.Editor.Buildings
             ObservedDoors[asset] = DoorValues(asset);
             EditorApplication.delayCall += () =>
             {
-                if (asset == null || asset.GetComponentInParent<StreetBuildingAuthoring>(true)?.ResolveStyle() == null) return;
+                if (asset == null || asset.GetComponentInParent<StreetBuildingAuthoring>(true)?.ResolveStyle() == null
+                    || StreetBuildingInstanceParameters.Int(asset, "module_source") != 1) return;
                 Attach();
                 asset.RequestCook(true, false, true, true);
             };
@@ -96,7 +159,9 @@ namespace PCGBike.Editor.Buildings
             var author=asset.GetComponentInParent<StreetBuildingAuthoring>(true);
             if (author?.ResolveStyle() == null) return;
             // An old loaded definition must be rebuilt before the new bridge can migrate it.
-            if (!StreetBuildingInstanceParameters.Exists(asset,"ground_quantity_mode")) return;
+            if (!StreetBuildingInstanceParameters.Exists(asset, "ground_quantity_mode")) return;
+            // 新实例首次绑定由「生成」提交。已绑定实例和显式素材 Apply 仍支持普通 Recook。
+            if (!explicitGeneration && StreetBuildingInstanceParameters.Int(asset, "module_source") != 1) return;
             if (PendingCooks.ContainsKey(asset)) throw new InvalidOperationException("StreetBuilding Cook already pending.");
             StreetBuildingPanelState.Begin(asset, author);
             StreetBuildingCompiledStyle compiled;
@@ -110,6 +175,8 @@ namespace PCGBike.Editor.Buildings
                 Compiled=compiled,Authoring=author,Seed=seed,SchemaBefore=author.InstanceRuleSchema };
             try
             {
+                using var writes = new StreetBuildingInstanceParameters.ChangedValuesOnly(
+                    explicitGeneration && randomGroup == StreetBuildingRandom.Group.Attachments ? asset : null);
                 if (explicitGeneration)
                 {
                     if (!asset.GetAssetSession(false).GetPreset(asset.AssetID, out pending.GenerationPreset))
@@ -128,7 +195,9 @@ namespace PCGBike.Editor.Buildings
                     else if (randomGroup != StreetBuildingRandom.Group.All) throw new InvalidOperationException("分组重抽与复现需要显式启用随机算法 V2。");
                     bool sampleSetback = randomGroup is StreetBuildingRandom.Group.All or StreetBuildingRandom.Group.Massing or StreetBuildingRandom.Group.Replay;
                     StreetBuildingGenerationPolicy.SampleExplicitInto(asset, policy, sequence, sampleSetback);
-                    StreetBuildingPanelState.Get(author).SetbackGenerated = sampleSetback;
+                    var submitted = StreetBuildingPanelState.Get(author);
+                    submitted.PolicyGenerated = true;
+                    submitted.SetbackGenerated = sampleSetback;
                     StreetBuildingInstanceParameters.SavePreset(asset);
                     if (StreetBuildingRandom.Enabled(asset)) Undo.FlushUndoRecordObjects();
                 }
@@ -143,9 +212,11 @@ namespace PCGBike.Editor.Buildings
                 StreetBuildingInstanceParameters.SetInt(asset,"ground_rule_schema_version",2);
                 StreetBuildingInstanceParameters.SetInt(asset,"unified_ground_walls",1);
                 StreetBuildingInstanceParameters.SetInt(asset,"layout_seed",seed);
-                PendingCooks.Add(asset,pending);
                 // 提交版本包含本次已确定的布局种子和一次迁移；之后的编辑不归入此结果。
-                StreetBuildingPanelState.Get(author).Submitted = StreetBuildingPanelState.CaptureInputs(asset, author);
+                var state = StreetBuildingPanelState.Get(author);
+                state.Submitted = StreetBuildingPanelState.CaptureInputs(asset, author);
+                StreetBuildingBakeInputs.PrepareUpload(asset, state);
+                PendingCooks.Add(asset,pending);
             }
             catch (Exception failure) { RollbackFailure(asset, pending, failure.Message); throw; }
         }
@@ -166,8 +237,10 @@ namespace PCGBike.Editor.Buildings
             {
                 // 保存重开后 AssetID 尚未恢复，PreCook 不能读写原生参数。
                 // HEU 会在本次 Cook 内恢复节点；只保护其成功输出，不伪造项目验收结果。
-                if (data.CookSuccess && data.Asset.GetComponentInParent<StreetBuildingAuthoring>(true)?.ResolveStyle() != null)
+                var owner = data.Asset.GetComponentInParent<StreetBuildingAuthoring>(true);
+                if (data.CookSuccess && owner?.ResolveStyle() != null)
                     StreetBuildingStyleApplier.PreserveGeneratedPrefabState(data.Asset);
+                StreetBuildingPanelState.RequestRefresh(owner);
                 return;
             }
             var author=pending.Authoring;

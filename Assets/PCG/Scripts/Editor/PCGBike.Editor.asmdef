@@ -4,6 +4,8 @@
   "references": [
     "PCGBike.Authoring",
     "HoudiniEngineUnity",
+    "HoudiniEngineUnityEditor",
+    "Unity.RenderPipelines.Universal.Runtime",
     "Unity.Splines",
     "Unity.Mathematics"
   ],

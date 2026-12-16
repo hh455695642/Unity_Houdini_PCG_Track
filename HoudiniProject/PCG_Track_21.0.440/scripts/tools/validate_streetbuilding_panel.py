@@ -3,7 +3,11 @@ from validate_streetbuilding_contract import configure, geometry, require, STYLE
 
 
 def validate_panel(asset):
+    from streetbuilding_authoring_interface import validate as validate_authoring_interface
+
     templates = asset.parmTemplateGroup()
+    validate_authoring_interface(asset.type().definition().parmTemplateGroup())
+    validate_authoring_interface(templates)
     for name in ('facade_override_shopfront_max#', 'facade_override_window_max#'):
         template = templates.find(name)
         require(template is not None and 'random_range' in str(template.conditionals()), 'Missing multiparm range condition: ' + name)

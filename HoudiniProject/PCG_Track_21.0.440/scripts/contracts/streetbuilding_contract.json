@@ -247,7 +247,38 @@
     "materials_per_lod": 3,
     "detail_instances_per_building": 64
   },
+  "unity_editmode": {
+    "minimum_per_fixture": {
+      "StreetBuildingArcadeBakeTests": 11,
+      "StreetBuildingAttachmentDiagnosticsTests": 8,
+      "StreetBuildingBakeBudgetTests": 6,
+      "StreetBuildingBakeConsistencyTests": 3,
+      "StreetBuildingCityBakeOutputTests": 4,
+      "StreetBuildingPlacementTests": 7,
+      "StreetBuildingRandomTests": 24,
+      "StreetBuildingReferenceAttachmentTests": 26,
+      "StreetBuildingReferenceGeometryTests": 2,
+      "StreetBuildingSetbackTests": 17,
+      "StreetBuildingStyle3AttachmentsTests": 26,
+      "StreetBuildingStyle3BakeGateTests": 18,
+      "StreetBuildingStyle3BakeHapiTests": 4,
+      "StreetBuildingStyle3HapiTests": 3,
+      "StreetBuildingStyle4Tests": 7,
+      "StreetBuildingStyleIsolationTests": 16,
+      "StreetBuildingWindowRulesTests": 81
+    },
+    "required_cases": [
+      "StreetBuildingWindowRulesTests.Cook_V2AttachmentRerollReusesFacadeAndRefreshesDetails",
+      "StreetBuildingWindowRulesTests.Bake_V1NativeChangeWithoutCookRejectsPreviousOutput",
+      "StreetBuildingWindowRulesTests.Bake_V1PolicyRequiresExplicitGeneration",
+      "StreetBuildingWindowRulesTests.Bake_V2PolicyRequiresExplicitGeneration",
+      "StreetBuildingWindowRulesTests.Bake_DualFrontArcadeCountsFinalDetailPointsWithoutTrimmingPreview",
+      "StreetBuildingWindowRulesTests.Bake_RecookUploadsEditedMeshWithoutTransformChange"
+    ]
+  },
   "contract_ids": [
+    "StreetBuilding.Facade.CookOrderedReplay",
+    "StreetBuilding.Facade.AttachmentCookIsolation",
     "StreetBuilding.Setback.Geometry",
     "StreetBuilding.Setback.InstanceReplayAndDiagnostics",
     "StreetBuilding.GroundArcade.OpenEndsAndCorner",
@@ -402,6 +433,10 @@
     "StreetBuilding.Maintenance.DetailValidationSinglePass",
     "StreetBuilding.Tests.PipelineStatusEnvelope",
     "StreetBuilding.Tests.PerCaseHapiIsolation",
+    "StreetBuilding.Tests.EditModeCoverage",
+    "StreetBuilding.Bake.AppliedPolicy",
+    "StreetBuilding.Bake.ExternalMeshSignature",
+    "StreetBuilding.Bake.FinalDetailBudget",
     "StreetBuilding.Tests.NativeCookThreadIsolation",
     "StreetBuilding.Tests.FileLibraryIdentity",
     "StreetBuilding.Maintenance.TransactionalRollback",

@@ -26,6 +26,14 @@ def _verify_interface(asset):
                      if t.label() == "Street Buildings / 沿街建筑"), None)
     assert controls is not None, "Public frontage folder missing"
     templates = {t.name(): t for t in controls.parmTemplates()}
+    # Houdini assigns a numeric switcher suffix in the unlocked HIP after promotion.
+    # Normalize only the labelled new folder, and keep all legacy parameter names exact.
+    interior = next(t for t in controls.parmTemplates() if t.label() == "地块内部建筑")
+    assert isinstance(interior, hou.FolderParmTemplate)
+    assert set(t.name() for t in interior.parmTemplates()) == (
+        {"block_interior_enabled", "block_interior_specs"} | {f"block_interior_model{i}" for i in range(1,7)})
+    templates.pop(interior.name())
+    templates["block_interiors_folder"] = interior
     layout_fields = {"building_setback_grouped"}
     layout_fields.update(f"building_{name}_{end}_{unit}"
                          for name, unit in (("setback", "m"), ("group_length", "m"),
@@ -34,9 +42,9 @@ def _verify_interface(asset):
                          for end in ("min", "max"))
     assert set(templates) == ({f"building_{key}" for key in BUILDING_DEFAULTS}
                               | RETIRED_FIELDS.keys() | layout_fields
-                              | {"building_prefabs", "building_frontage_catalog",
+                              | {"block_interiors_folder", "building_prefabs", "building_frontage_catalog",
                                  "building_setback", "building_layout_ranges_enabled",
-                                 "building_corners_enabled", "building_corner_prefabs", RANGE_MIN, RANGE_MAX})
+                                 "building_corners_enabled", "building_corner_prefabs", RANGE_MIN, RANGE_MAX}), sorted(templates)
     catalog = templates["building_frontage_catalog"]
     assert catalog.isHidden() and catalog.defaultValue() == ("",), "Catalog transport must remain internal"
     for field, slot_name in (("building_prefabs", "building_prefab#"),

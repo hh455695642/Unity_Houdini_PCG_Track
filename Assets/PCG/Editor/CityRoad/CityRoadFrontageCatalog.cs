@@ -78,6 +78,7 @@ namespace PCG.CityRoad.Editor
             }
 
             bool complete = TryBuild(paths, out string payload, out report);
+            complete &= SyncBlockFootprints(asset, ref changed, ref report);
             if (CityRoadCornerCatalog.IsEnabled(parameters))
             {
                 string[] cornerPaths = CityRoadCornerCatalog.RequestedPaths(parameters);
@@ -105,6 +106,59 @@ namespace PCG.CityRoad.Editor
             changed = true;
             return complete;
         }
+
+        // 素材规格来自模型本地渲染包围盒。仅编辑期同步，HDA 保有开关、选择和摆放。
+        private static bool SyncBlockFootprints(HEU_HoudiniAsset asset, ref bool changed, ref string report)
+        {
+            if (asset.Parameters.GetParameter("block_interior_enabled")?._toggle != true)
+                return true;
+
+            var rows = new List<string>();
+            var issues = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 1; i <= 6; i++)
+            {
+                string path = asset.Parameters.GetParameter("block_interior_model" + i)?._stringValues?.FirstOrDefault();
+                if (string.IsNullOrWhiteSpace(path) || !seen.Add(path))
+                    continue;
+                GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                Rect? bounds = null;
+                if (prefab != null && path.IndexOfAny(new[] {'|', '\r', '\n'}) < 0)
+                {
+                    Transform root = prefab.transform;
+                    foreach (var renderer in prefab.GetComponentsInChildren<MeshRenderer>(true))
+                    {
+                        if (!renderer.enabled || !IsActiveBelowRoot(renderer.transform, root))
+                            continue;
+                        var mesh = renderer.GetComponent<MeshFilter>()?.sharedMesh;
+                        if (!mesh) continue;
+                        Rect box = TransformBounds(mesh.bounds, Matrix4x4.TRS(Vector3.zero,
+                            root.localRotation, root.localScale) * ToRoot(renderer.transform, root));
+                        if (Valid(box)) bounds = bounds.HasValue ? Union(bounds.Value, box) : box;
+                    }
+                }
+                if (!bounds.HasValue)
+                {
+                    issues.Add("地块模型缺少有效占地：" + path);
+                    continue;
+                }
+                Rect r = bounds.Value;
+                rows.Add(string.Join("|", path, Number(r.xMin), Number(r.xMax), Number(r.yMin), Number(r.yMax)));
+            }
+            string payload = string.Join("\n", rows);
+            var session = asset.GetAssetSession(false);
+            const string name = "block_interior_specs";
+            if (!session.GetParmStringValue(asset.AssetID, name, 0, false, out int handle) ||
+                HEU_SessionManager.GetString(handle, session) != payload)
+            {
+                if (session.SetParamStringValue(asset.AssetID, name, payload, 0)) changed = true;
+                else issues.Add("地块建筑占地规格写入失败。");
+            }
+            if (issues.Count == 0) return true;
+            report = string.Join(Environment.NewLine, new[] {report}.Concat(issues).Where(s => !string.IsNullOrEmpty(s)));
+            return false;
+        }
+
 
         internal static bool TryBuild(IEnumerable<string> prefabPaths, out string payload, out string report)
         {

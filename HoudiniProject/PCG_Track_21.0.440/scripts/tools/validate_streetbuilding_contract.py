@@ -2333,7 +2333,13 @@ def validate(hda: Path, hip: Path, contract_path: Path) -> dict[str, Any]:
             "Owned HARS native threading isolation contract is missing")
     require(contract["revision"] == REVISION and contract["contract_version"] == CONTRACT_VERSION,
             "Contract revision/version mismatch")
-    expected = {"StreetBuilding.V5.WeightedDeterminism",
+    coverage = contract["unity_editmode"]
+    require(sum(coverage["minimum_per_fixture"].values()) >= 263 and len(set(coverage["required_cases"])) >= 6,
+            "StreetBuilding Unity fixture or Bake coverage is missing")
+    expected = {"StreetBuilding.Facade.AttachmentCookIsolation",
+                "StreetBuilding.Tests.EditModeCoverage", "StreetBuilding.Bake.AppliedPolicy",
+                "StreetBuilding.Bake.ExternalMeshSignature", "StreetBuilding.Bake.FinalDetailBudget",
+                "StreetBuilding.V5.WeightedDeterminism",
                 "StreetBuilding.V5.FullEnvelopeFaces", "StreetBuilding.V5.SpanSolver",
                 "StreetBuilding.V5.SurfaceOrientation", "StreetBuilding.V5.SideRearRoofModes",
                 "StreetBuilding.V5.UnityThreeBuildingShowcase",
@@ -2410,7 +2416,10 @@ def validate(hda: Path, hip: Path, contract_path: Path) -> dict[str, Any]:
     from validate_streetbuilding_doors import validate_doors
     door_weight_placement = validate_doors(fresh)
     from validate_streetbuilding_panel import validate_panel
+    from validate_streetbuilding_facade_cook import validate_facade_cook, validate_attachment_cook
     panel = validate_panel(fresh)
+    panel["facade_cook_ordered_replay"] = validate_facade_cook(fresh)
+    panel["attachment_cook_isolation"] = validate_attachment_cook(fresh)
     panel['generation_policy'] = assert_generation_policy(fresh)
     from validate_streetbuilding_active_fields import validate_active_fields
     panel['active_fields'] = validate_active_fields(fresh)
@@ -2495,65 +2504,70 @@ def _sb_export_candidate(path):
     asset = hou.node('/obj/StreetBuilding_DEV')
     definition = asset.type().definition()
     templates = definition.parmTemplateGroup()
-    layer = next(t for t in asset.parmTemplateGroup().entries()
-                 if isinstance(t, hou.FolderParmTemplate)
-                 and any(p.name()=='style_rule_source' for p in t.parmTemplates()))
-    layer.setName('sb_layers')
-    if templates.find('style_rule_source') is None:
-        templates.append(layer)
-    # Candidate interface must include the new Live preview controls; do not
-    # silently validate new node code against an old definition interface.
-    preview = next(t for t in asset.parmTemplateGroup().entries()
-                   if isinstance(t, hou.FolderParmTemplate)
-                   and any(p.name() == 'preview_missing_modules' for p in t.parmTemplates()))
-    preview.setName('sb_preview')
-    if templates.find('preview_missing_modules') is None:
-        templates.append(preview)
+    from streetbuilding_authoring_interface import HINT_NAME, canonical_templates
+    single_authoring = asset.parmTemplateGroup().find(HINT_NAME) is not None
+    if single_authoring:
+        templates = canonical_templates(hou, asset, templates)
     else:
-        templates.replace('preview_missing_modules', asset.parmTemplateGroup().find('preview_missing_modules'))
-    templates.replace('site_source', asset.parmTemplateGroup().find('site_source'))
-    old_height = asset.parmTemplateGroup().find('parapet_height')
-    height = hou.FloatParmTemplate(old_height.name(), old_height.label(), 1,
-        default_value=old_height.defaultValue(), min=old_height.minValue(), max=old_height.maxValue(),
-        min_is_strict=old_height.minIsStrict(), max_is_strict=old_height.maxIsStrict(),
-        look=old_height.look(), naming_scheme=old_height.namingScheme())
-    height.setHelp(old_height.help())
-    height.setTags(old_height.tags())
-    templates.replace('parapet_height', height)
-    parapet = asset.parmTemplateGroup().find('parapet_enabled')
-    if parapet is not None:
-        if templates.find('parapet_enabled') is None:
-            templates.insertBefore('parapet_height', parapet)
+        layer = next(t for t in asset.parmTemplateGroup().entries()
+                     if isinstance(t, hou.FolderParmTemplate)
+                     and any(p.name()=='style_rule_source' for p in t.parmTemplates()))
+        layer.setName('sb_layers')
+        if templates.find('style_rule_source') is None:
+            templates.append(layer)
+        # Candidate interface must include the new Live preview controls; do not
+        # silently validate new node code against an old definition interface.
+        preview = next(t for t in asset.parmTemplateGroup().entries()
+                       if isinstance(t, hou.FolderParmTemplate)
+                       and any(p.name() == 'preview_missing_modules' for p in t.parmTemplates()))
+        preview.setName('sb_preview')
+        if templates.find('preview_missing_modules') is None:
+            templates.append(preview)
         else:
-            templates.replace('parapet_enabled', parapet)
-    for name in ('unified_ground_walls', 'layout_seed', 'previous_entrance_cell',
-                 'unity_generation_policy', 'generation_sequence'):
-        template = asset.parmTemplateGroup().find(name)
-        require(template is not None, 'Unified ground interface is missing: ' + name)
-        if templates.find(name) is None:
-            templates.append(template)
-        else:
-            templates.replace(name, template)
-    from streetbuilding_notch_interface import promote, install_events
-    templates = promote(hou, templates, asset)
-    for name in ('floor_height_ground', 'floor_height_typical'):
-        if templates.find(name) is not None: templates.remove(name)
-    from streetbuilding_facade_interface import promote as promote_facades, install_events as install_facade_events
-    templates = promote_facades(templates, asset)
-    from streetbuilding_arrangement_interface import promote as promote_arrangement
-    templates = promote_arrangement(templates, asset)
-    from streetbuilding_attachment_interface import promote as promote_attachments
-    templates = promote_attachments(templates, asset)
-    if asset.parm('wall_lamp_enabled') is not None:
-        from streetbuilding_style3_attachments import promote as promote_style3
-        templates = promote_style3(templates, asset)
-    # Promote only the approved field, preserving canonical definition folders.
-    templates.replace('lod_outputs_enabled', asset.parmTemplateGroup().find('lod_outputs_enabled'))
-    if asset.parm('ground_arcade') is not None:
-        from patch_streetbuilding_arcade import promote_arcade
-        templates = promote_arcade(templates, asset)
-    from streetbuilding_setback_interface import promote as promote_setback
-    templates = promote_setback(templates, asset)
+            templates.replace('preview_missing_modules', asset.parmTemplateGroup().find('preview_missing_modules'))
+        templates.replace('site_source', asset.parmTemplateGroup().find('site_source'))
+        old_height = asset.parmTemplateGroup().find('parapet_height')
+        height = hou.FloatParmTemplate(old_height.name(), old_height.label(), 1,
+            default_value=old_height.defaultValue(), min=old_height.minValue(), max=old_height.maxValue(),
+            min_is_strict=old_height.minIsStrict(), max_is_strict=old_height.maxIsStrict(),
+            look=old_height.look(), naming_scheme=old_height.namingScheme())
+        height.setHelp(old_height.help())
+        height.setTags(old_height.tags())
+        templates.replace('parapet_height', height)
+        parapet = asset.parmTemplateGroup().find('parapet_enabled')
+        if parapet is not None:
+            if templates.find('parapet_enabled') is None:
+                templates.insertBefore('parapet_height', parapet)
+            else:
+                templates.replace('parapet_enabled', parapet)
+        for name in ('unified_ground_walls', 'layout_seed', 'previous_entrance_cell',
+                     'unity_generation_policy', 'generation_sequence'):
+            template = asset.parmTemplateGroup().find(name)
+            require(template is not None, 'Unified ground interface is missing: ' + name)
+            if templates.find(name) is None:
+                templates.append(template)
+            else:
+                templates.replace(name, template)
+        from streetbuilding_notch_interface import promote, install_events
+        templates = promote(hou, templates, asset)
+        for name in ('floor_height_ground', 'floor_height_typical'):
+            if templates.find(name) is not None: templates.remove(name)
+        from streetbuilding_facade_interface import promote as promote_facades, install_events as install_facade_events
+        templates = promote_facades(templates, asset)
+        from streetbuilding_arrangement_interface import promote as promote_arrangement
+        templates = promote_arrangement(templates, asset)
+        from streetbuilding_attachment_interface import promote as promote_attachments
+        templates = promote_attachments(templates, asset)
+        if asset.parm('wall_lamp_enabled') is not None:
+            from streetbuilding_style3_attachments import promote as promote_style3
+            templates = promote_style3(templates, asset)
+        # Promote only the approved field, preserving canonical definition folders.
+        templates.replace('lod_outputs_enabled', asset.parmTemplateGroup().find('lod_outputs_enabled'))
+        if asset.parm('ground_arcade') is not None:
+            from patch_streetbuilding_arcade import promote_arcade
+            templates = promote_arcade(templates, asset)
+        from streetbuilding_setback_interface import promote as promote_setback
+        templates = promote_setback(templates, asset)
     candidate_hda = candidate / 'StreetBuilding.hda'
     candidate_hip = candidate / 'StreetBuilding.hip'
     definition.copyToHDAFile(str(candidate_hda))
@@ -2561,8 +2575,9 @@ def _sb_export_candidate(path):
     candidate_definition = hou.hda.definitionsInFile(str(candidate_hda))[0]
     candidate_definition.updateFromNode(asset)
     candidate_definition.setParmTemplateGroup(templates)
-    install_events(candidate_definition)
-    install_facade_events(candidate_definition)
+    if not single_authoring:
+        install_events(candidate_definition)
+        install_facade_events(candidate_definition)
     candidate_definition.setIsPreferred(True)
     hou.hipFile.save(str(candidate_hip))
     result = validate(candidate_hda, candidate_hip, contract)
