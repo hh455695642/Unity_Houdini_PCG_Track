@@ -9,6 +9,7 @@ using PCGBike.Buildings;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 
 namespace PCGBike.Editor.Buildings
 {
@@ -511,11 +512,27 @@ namespace PCGBike.Editor.Buildings
         private static void ValidateArcadeMaterial(StreetBuildingStyleValidationReport report, Material material, string label, bool production)
         {
             if (material == null) return;
-            if (!IsArcadeAssetPath(AssetDatabase.GetAssetPath(material)) || material.shader == null ||
-                material.GetTag("RenderPipeline", false) != "UniversalPipeline" || material.renderQueue > (int)RenderQueue.AlphaTest)
+            if (!IsArcadeAssetPath(AssetDatabase.GetAssetPath(material)) || !HasArcadeUrpTag(material) ||
+                material.renderQueue > (int)RenderQueue.AlphaTest)
                 report.Error(label + "需要项目内可复用的不透明 URP 材质。");
             if (production && !material.enableInstancing)
                 report.Error(label + "的 Prefab 材质需要启用 GPU Instancing。");
+        }
+
+        private static bool HasArcadeUrpTag(Material material)
+        {
+            var shader = material.shader;
+            if (shader == null) return false;
+            const string tag = "RenderPipeline";
+            string pipeline = material.GetTag(tag, false);
+            if (!string.IsNullOrEmpty(pipeline)) return pipeline == UniversalRenderPipeline.k_ShaderTagName;
+
+            // 首帧渲染前（如批处理 EditMode）活动标签可能为空。只认主 SubShader 的声明，
+            // 避免其他管线的 Shader 仅因 Fallback 支持 URP 而通过正式 Bake 校验。
+            return RenderPipelineManager.currentPipeline == null &&
+                   GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset &&
+                   shader.subshaderCount > 0 &&
+                   shader.FindSubshaderTagValue(0, new ShaderTagId(tag)).name == UniversalRenderPipeline.k_ShaderTagName;
         }
 
         private static bool IsArcadeAssetPath(string path) => !string.IsNullOrEmpty(path) &&
