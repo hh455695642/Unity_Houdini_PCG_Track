@@ -101,7 +101,7 @@ namespace PCGBike.Editor.Buildings
                 try { failedState.Retained = retainedOutput.Restore(); }
                 catch (Exception exception) { failedState.Retained = false; rollbackFailure = exception; }
                 authoring.SetEditorPanelSuccessfulResult(oldPanelResult);
-                failedState.Result = string.IsNullOrEmpty(oldPanelResult) ? null : UnityEngine.JsonUtility.FromJson<StreetBuildingPanelResult>(oldPanelResult);
+                failedState.Result = string.IsNullOrEmpty(oldPanelResult) ? null : StreetBuildingPanelState.ReadSnapshot(oldPanelResult);
                 throw new InvalidOperationException(failure.Message + (rollbackFailure == null
                     ? " Style parameters were restored; Scene was not saved."
                     : " Rollback also failed: " + rollbackFailure.Message), failure);

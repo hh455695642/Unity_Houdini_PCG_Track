@@ -3,8 +3,10 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using HoudiniEngineUnity;
 using PCGBike.Buildings;
 using Unity.Profiling;
@@ -66,6 +68,8 @@ namespace PCGBike.Editor.Buildings
             public readonly Dictionary<string, string> DuringCook = new();
             public readonly HashSet<string> DuringCookFloats = new();
             public readonly HashSet<string> DuringCookStrings = new();
+            internal byte[] UndoPreset;
+            internal int RandomUndoGroup = -1;
             public string CurrentHash, Error, ReferenceDiagnosticText, Style3DiagnosticText;
             public bool Cooking, Requested, Valid, Retained, ConnectionAvailable, NeedsResultValidation;
             public bool SetbackGenerated, PolicyGenerated;
@@ -136,11 +140,18 @@ namespace PCGBike.Editor.Buildings
         {
             // Native HEU Inspector 通过 SerializedObject 编辑。事件发生时只读它的缓存，
             // 捕获小于轮询间隔的编辑；无需等待／查询正在 Cook 的 HAPI。
-            foreach (var parameters in modifications.Select(m => m.currentValue.target).OfType<HEU_Parameters>().Distinct())
+            if (Undo.isProcessing) return modifications;
+            foreach (var parameters in modifications.Select(m => m.currentValue?.target ?? m.previousValue?.target)
+                         .OfType<HEU_Parameters>().Distinct())
             {
-                var owner = parameters.ParentAsset?.GetComponentInParent<StreetBuildingAuthoring>(true);
-                if (owner == null || !States.TryGetValue(owner, out var state)) continue;
-                if (state.Cooking && state.Submitted != null)
+                var asset = parameters.ParentAsset;
+                if (asset == null || asset.Parameters != parameters) continue;
+                var owner = asset.GetComponentInParent<StreetBuildingAuthoring>(true);
+                if (owner == null) continue;
+                // 原生 Inspector 编辑不要求项目面板处于选中状态。
+                StreetBuildingParameterTransaction.TrackUndo(parameters);
+                if (!States.TryGetValue(owner, out var state)) continue;
+                if (state.UndoPreset != null || state.Cooking && state.Submitted != null)
                     RecordDuringCook(state, CachedInputs(parameters));
                 else state.RefreshRequested = true;
             }
@@ -150,10 +161,7 @@ namespace PCGBike.Editor.Buildings
         internal static State Get(StreetBuildingAuthoring author)
         {
             if (States.TryGetValue(author, out var state)) return state;
-            state = new State();
-            if (!string.IsNullOrEmpty(author.PanelSuccessfulResultJson))
-                try { state.Result = JsonUtility.FromJson<StreetBuildingPanelResult>(author.PanelSuccessfulResultJson); }
-                catch { /* 旧／无效快照不可以冒充成功。 */ }
+            state = new State { Result = ReadSnapshot(author.PanelSuccessfulResultJson) };
             if (author.LastCookDiagnostic?.StartsWith("Cook FAIL", StringComparison.Ordinal) == true)
                 state.Error = "上次生成失败；结果保留状态需重新验证，上次成功记录见诊断。";
             state.NeedsResultValidation = state.Result != null && (author.PanelVerification != 3 || state.Result.ruleRevision != RuleRevision);
@@ -204,7 +212,7 @@ namespace PCGBike.Editor.Buildings
                 if (state.Cooking)
                 {
                     // 旧定义可在生成中保有原生 Inspector 编辑缓存。
-                    if (asset != null && state.Submitted != null)
+                    if (asset != null && state.Submitted != null && state.UndoPreset == null)
                         RecordDuringCook(state, CachedInputs(asset.Parameters));
                     continue;
                 }
@@ -239,7 +247,7 @@ namespace PCGBike.Editor.Buildings
             var state = Get(author);
             if (state.Cooking)
             {
-                if (asset != null && state.Submitted != null)
+                if (asset != null && state.Submitted != null && state.UndoPreset == null)
                     RecordDuringCook(state, CachedInputs(asset.Parameters));
                 return;
             }
@@ -279,6 +287,8 @@ namespace PCGBike.Editor.Buildings
         {
             // Bake compares the live request and result. Discover native rows and indices again.
             Get(author).SchemaAsset = null;
+            var style = author.ResolveStyle();
+            if (style != null) MaterialCache.Remove(style);
             Observe(author);
         }
 
@@ -325,12 +335,21 @@ namespace PCGBike.Editor.Buildings
                     : p._intValues?.Length > 0 ? p._intValues[0].ToString(CultureInfo.InvariantCulture) : null
             }).Where(r => r.value != null).ToList();
 
+        // Cook 完成前仅复制已被 Unity 还原的缓存和隐藏字段 preset。HEU 下载会替换它们，
+        // 所以等待期间只接收真实的 Native 编辑事件，轮询不能把下载值当作后续编辑。
+        internal static void DeferUndo(State state, HEU_HoudiniAsset asset)
+        {
+            state.UndoPreset = StreetBuildingInstanceParameters.SavedPreset(asset)?.ToArray() ?? Array.Empty<byte>();
+            state.DuringCook.Clear(); state.DuringCookFloats.Clear(); state.DuringCookStrings.Clear();
+            RecordDuringCook(state, CachedInputs(asset.Parameters));
+        }
+
         private static void RecordDuringCook(State state, List<StreetBuildingPanelInput> rows)
         {
-            var submitted = state.Submitted.ToDictionary(r => r.name, r => r.value);
+            var submitted = state.UndoPreset == null ? state.Submitted.ToDictionary(r => r.name, r => r.value) : null;
             foreach (var row in rows)
             {
-                if (submitted.TryGetValue(row.name, out string value) && value == row.value)
+                if (submitted != null && submitted.TryGetValue(row.name, out string value) && value == row.value)
                 { state.DuringCook.Remove(row.name); state.DuringCookFloats.Remove(row.name); state.DuringCookStrings.Remove(row.name); }
                 else
                 {
@@ -382,7 +401,12 @@ namespace PCGBike.Editor.Buildings
         internal static List<StreetBuildingPanelInput> CaptureInputs(HEU_HoudiniAsset asset, StreetBuildingAuthoring author)
             => ReadInputs(asset, author, null);
 
-        private static List<StreetBuildingPanelInput> ReadInputs(HEU_HoudiniAsset asset, StreetBuildingAuthoring author, State observation)
+        // 参数事务只回写原生字段，保留原排序与待上传值，不计算素材、地块及网格指纹。
+        internal static List<StreetBuildingPanelInput> CaptureParameterRows(HEU_HoudiniAsset asset, StreetBuildingAuthoring author)
+            => ReadInputs(asset, author, null, parametersOnly: true);
+
+        private static List<StreetBuildingPanelInput> ReadInputs(HEU_HoudiniAsset asset, StreetBuildingAuthoring author, State observation,
+            bool parametersOnly = false)
         {
             var session = asset.GetAssetSession(false);
             var node = new HAPI_NodeInfo();
@@ -425,6 +449,7 @@ namespace PCGBike.Editor.Buildings
                 rows.Add(new StreetBuildingPanelInput { name = name, value = value, floating = p.type == HAPI_ParmType.HAPI_PARMTYPE_FLOAT,
                     textual = p.type == HAPI_ParmType.HAPI_PARMTYPE_STRING });
             }
+            if (parametersOnly) return rows.OrderBy(r => r.name, StringComparer.Ordinal).ToList();
             var style = author.ResolveStyle();
             if (observation != null)
             {
@@ -434,14 +459,16 @@ namespace PCGBike.Editor.Buildings
                 observation.ObservedObjects.Add(asset.Parameters.GetInstanceID());
                 if (style != null) observation.ObservedObjects.Add(style.GetInstanceID());
             }
-            rows.Add(new StreetBuildingPanelInput { name = "__material", value = style == null ? "missing" : MaterialFingerprint(style) });
+            string path = style == null ? null : AssetDatabase.GetAssetPath(style);
+            Hash128 dependencies = string.IsNullOrEmpty(path) ? default : AssetDatabase.GetAssetDependencyHash(path);
+            rows.Add(new StreetBuildingPanelInput { name = "__material", value = style == null ? "missing"
+                : MaterialFingerprint(style, dependencies, forceRead: observation == null) });
             if (style != null && !string.IsNullOrWhiteSpace(rows.Find(row => row.name == StreetBuildingGenerationPolicy.Parameter)?.value))
                 rows.Add(new StreetBuildingPanelInput { name = "__material_cell_width", value = style.CellWidth.ToString("R", CultureInfo.InvariantCulture) });
             if (rows.Find(row => row.name == "random_algorithm")?.value == "2")
             {
                 // 方案复现依赖内容版本，不只依赖 Prefab 引用身份；修改网格/材质也会使结果过期。
-                rows.Add(new StreetBuildingPanelInput { name = "__random_dependencies", value = style == null ? "missing"
-                    : AssetDatabase.GetAssetDependencyHash(AssetDatabase.GetAssetPath(style)).ToString() });
+                rows.Add(new StreetBuildingPanelInput { name = "__random_dependencies", value = style == null ? "missing" : dependencies.ToString() });
                 rows.Add(new StreetBuildingPanelInput { name = "__random_generator", value = AssetDatabase.GetAssetDependencyHash(asset.AssetPath).ToString() });
             }
             for (int i = 0; i < 2; i++)
@@ -463,10 +490,26 @@ namespace PCGBike.Editor.Buildings
             return rows.OrderBy(r => r.name, StringComparer.Ordinal).ToList();
         }
 
-        private static string MaterialFingerprint(StreetBuildingStyleConfig style)
+        private const string MaterialPrefix = "sbmat1:";
+        private sealed class MaterialEntry
         {
+            internal int Dirty;
+            internal Hash128 Dependencies;
+            internal string Signature;
+        }
+        // 同一素材的多个 Inspector 共享摘要，弱键不阻止卸载。依赖版本覆盖磁盘变更，脏计数覆盖未保存编辑。
+        private static readonly ConditionalWeakTable<StreetBuildingStyleConfig, MaterialEntry> MaterialCache = new();
+
+        internal static string MaterialFingerprint(StreetBuildingStyleConfig style, Hash128 dependencies, bool forceRead)
+        {
+            var entry = MaterialCache.GetOrCreateValue(style);
+            int dirty = EditorUtility.GetDirtyCount(style);
+            if (!forceRead && entry.Signature != null && entry.Dirty == dirty && entry.Dependencies == dependencies)
+                return entry.Signature;
+
             // 使用稳定资产标识，避免重开后 Unity instanceID 改变造成伪修改。
-            var properties = new SerializedObject(style); var iterator = properties.GetIterator();
+            using var properties = new SerializedObject(style);
+            using var iterator = properties.GetIterator();
             var text = new StringBuilder();
             while (iterator.Next(true))
             {
@@ -482,8 +525,44 @@ namespace PCGBike.Editor.Buildings
                 };
                 if (value != null) text.Append(iterator.propertyPath).Append('=').Append(value).Append('\n');
             }
-            return text.ToString();
+            string signature = CompactMaterial(text.ToString());
+            entry.Dirty = dirty;
+            entry.Dependencies = dependencies;
+            entry.Signature = signature;
+            return signature;
         }
+
+        private static string CompactMaterial(string text)
+        {
+            // 保留旧格式中的精确格宽，供无生成策略的历史尺寸比较。其余属性及稳定引用只留摘要。
+            var width = Regex.Match(text, @"(?:^|\n)_cellWidth=([^\n]+)");
+            return MaterialPrefix + Digest(text) + (width.Success ? "\n_cellWidth=" + width.Groups[1].Value + "\n" : "");
+        }
+
+        internal static StreetBuildingPanelResult ReadSnapshot(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return null;
+            try
+            {
+                var result = JsonUtility.FromJson<StreetBuildingPanelResult>(json);
+                // 先核验原始凭据。转换只发生在内存，禁止因重开场景或迁移而认可损坏的数据。
+                if (result?.inputs == null || result.inputs.Count == 0 || result.inputHash != SnapshotHash(result)) return null;
+                var material = result.inputs.Find(r => r.name == "__material");
+                if (material != null && material.value != "missing" && !material.value.StartsWith(MaterialPrefix, StringComparison.Ordinal))
+                {
+                    material.value = CompactMaterial(material.value);
+                    result.inputHash = SnapshotHash(result);
+                }
+                return result;
+            }
+            catch (Exception) { return null; } // 旧／无效快照不可以冒充成功。
+        }
+
+        // v1 直接签名当时的原始 JSON，v2 才按生效字段规范化。沿用各自算法，不能借压缩升级 Bake 凭据。
+        private static string SnapshotHash(StreetBuildingPanelResult result)
+            => result.version == 1
+                ? Digest(string.Join("\n", result.inputs.Select(r => r.name + "=" + r.value)))
+                : Hash(result.inputs);
 
         internal static string Hash(List<StreetBuildingPanelInput> rows)
             => InputHash(rows, out _, out _);
@@ -536,9 +615,12 @@ namespace PCGBike.Editor.Buildings
             if (state.Cooking) throw new InvalidOperationException("生成中，请等待本次结果。");
             state.Submitted = CaptureInputs(asset, author);
             state.SetbackGenerated = state.PolicyGenerated = false;
-            state.DuringCook.Clear();
-            state.DuringCookFloats.Clear();
-            state.DuringCookStrings.Clear();
+            if (state.UndoPreset == null)
+            {
+                state.DuringCook.Clear();
+                state.DuringCookFloats.Clear();
+                state.DuringCookStrings.Clear();
+            }
             state.Requested = false;
             state.Backup?.Dispose();
             state.Backup = StreetBuildingOutputRetention.Capture(asset);
@@ -574,6 +656,7 @@ namespace PCGBike.Editor.Buildings
                 : StreetBuildingAttachmentDiagnostics.FormatReference(result.referenceAttachments);
             state.Style3DiagnosticText = StreetBuildingAttachmentDiagnostics.FormatStyle3(result.style3Attachments);
             state.Cooking = false; state.Requested = false; state.Error = null;
+            state.RandomUndoGroup = -1;
             state.NeedsResultValidation = !PolicyApplied(result, policyHash);
             SetAudit(author, state.NeedsResultValidation ? 1 : 3);
             state.Backup?.Dispose(); state.Backup = null;
@@ -613,18 +696,26 @@ namespace PCGBike.Editor.Buildings
             StreetBuildingInstanceParameters.SetInt(asset, StreetBuildingGenerationPolicy.SetbackUsePolicyParameter, 0);
         }
 
-        private static void RestoreDuringCookInputs(HEU_HoudiniAsset asset, State state)
+        internal static void RestoreDuringCookInputs(HEU_HoudiniAsset asset, State state)
         {
             // HEU 下载完成时可能重建参数缓存；保留已经观察到的 Native 后续编辑。
+            if (state.UndoPreset?.Length > 0 && !asset.GetAssetSession(false).SetPreset(asset.AssetID, state.UndoPreset))
+                throw new InvalidOperationException("撤销后无法恢复实例参数预设。");
             var rows = state.DuringCook.Select(p => new StreetBuildingPanelInput { name = p.Key, value = p.Value, floating = state.DuringCookFloats.Contains(p.Key), textual = state.DuringCookStrings.Contains(p.Key) }).ToArray();
-            StreetBuildingParameterTransaction.Apply(asset, rows, rows.Any(r => StreetBuildingParameterTransaction.IsStructure(r.name)));
+            StreetBuildingParameterTransaction.Apply(asset, rows, state.UndoPreset != null || rows.Any(r => StreetBuildingParameterTransaction.IsStructure(r.name)));
             StreetBuildingInstanceParameters.SavePreset(asset);
+            state.UndoPreset = null;
             state.DuringCook.Clear(); state.DuringCookFloats.Clear(); state.DuringCookStrings.Clear();
         }
 
         internal static void Fail(StreetBuildingAuthoring author, string error)
         {
             var state = Get(author);
+            if (state.RandomUndoGroup >= 0)
+            {
+                StreetBuildingParameterTransaction.ForgetUndo(state.RandomUndoGroup);
+                state.RandomUndoGroup = -1;
+            }
             state.Cooking = false; state.Requested = false;
             state.Error = string.IsNullOrWhiteSpace(error) ? "生成失败；未能读取错误详情。" : error;
             MarkNeedsValidation(author);
@@ -650,6 +741,7 @@ namespace PCGBike.Editor.Buildings
                 }
             }
             catch (Exception failure) { state.Error += "\n用户参数同步失败：" + failure.Message; }
+            finally { state.UndoPreset = null; }
             Observe(author);
         }
 

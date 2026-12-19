@@ -34,6 +34,36 @@ namespace PCGBike.Editor.Buildings
         private static double nextSelectionProbe;
         internal static void ArmRandomGroup(HEU_HoudiniAsset asset, StreetBuildingRandom.Group group) => ArmedGeneration[asset] = group;
         internal static void DisarmGeneration(HEU_HoudiniAsset asset) => ArmedGeneration.Remove(asset);
+
+        // HEU 可能接受异步请求，但在 PreCook 前被 Rebuild、停用或断线取消。
+        // 只观察尚在排队的这一个实例，实际 Cook 开始后交由已有的 Commit / Fail 负责。
+        internal static void WatchRequest(HEU_HoudiniAsset asset, StreetBuildingAuthoring owner, StreetBuildingPanelState.State state)
+        {
+            void Check()
+            {
+                if (!state.Requested) return;
+                if (asset != null && owner != null && owner.ResolveStyle() != null && asset.isActiveAndEnabled
+                    && owner.GetComponent<HEU_HoudiniAssetRoot>()?.HoudiniAsset == asset
+                    && asset.GetAssetSession(false)?.IsSessionValid() == true && ArmedGeneration.ContainsKey(asset))
+                {
+                    // 插件没有公开队列查询 API。仅在尚未收到 PreCook 时只读检查，不写插件字段。
+                    using var serialized = new SerializedObject(asset);
+                    var action = serialized.FindProperty("_requestBuildAction");
+                    if (action != null && action.enumValueIndex >= 0 && action.enumNames[action.enumValueIndex] == "COOK")
+                        return;
+                }
+                DisarmGeneration(asset);
+                state.Requested = false;
+                state.RefreshRequested = true;
+                state.Error = "生成请求在开始前取消，请检查实例连接和风格配置。";
+            }
+            void Poll()
+            {
+                Check();
+                if (!state.Requested) EditorApplication.update -= Poll;
+            }
+            EditorApplication.update += Poll;
+        }
         public static IDisposable Suppress() { suppress++; return new Scope(); }
         private sealed class Scope : IDisposable { public void Dispose() { suppress--; } }
         static StreetBuildingRecook()
@@ -104,7 +134,7 @@ namespace PCGBike.Editor.Buildings
                 if (author.gameObject.scene.IsValid()) Bind(author);
         }
 
-        private static void Bind(StreetBuildingAuthoring author)
+        internal static void Bind(StreetBuildingAuthoring author)
         {
             var asset = author.GetComponent<HEU_HoudiniAssetRoot>()?.HoudiniAsset;
             if (asset == null) return;
@@ -157,6 +187,13 @@ namespace PCGBike.Editor.Buildings
             var asset=data.Asset;
             bool explicitGeneration = ArmedGeneration.Remove(asset, out var randomGroup);
             var author=asset.GetComponentInParent<StreetBuildingAuthoring>(true);
+            if (explicitGeneration && author != null)
+            {
+                // Begin 前的提前返回或异常同样需要消费请求，不能让面板永久停在“生成中”。
+                var state = StreetBuildingPanelState.Get(author);
+                state.Requested = false;
+                state.RefreshRequested = true;
+            }
             if (author?.ResolveStyle() == null) return;
             // An old loaded definition must be rebuilt before the new bridge can migrate it.
             if (!StreetBuildingInstanceParameters.Exists(asset, "ground_quantity_mode")) return;
@@ -186,6 +223,8 @@ namespace PCGBike.Editor.Buildings
                         Undo.IncrementCurrentGroup();
                         // 只记录参数/preset；生成网格由结果保全管理，不把输出对象引用纳入此 Undo。
                         Undo.RegisterCompleteObjectUndo(asset.Parameters, "StreetBuilding 随机方案");
+                        StreetBuildingParameterTransaction.TrackUndo(asset.Parameters);
+                        StreetBuildingPanelState.Get(author).RandomUndoGroup = Undo.GetCurrentGroup();
                     }
                     var policy = StreetBuildingGenerationPolicy.WithDefaults(asset);
                     int previousSequence = StreetBuildingInstanceParameters.Int(asset, StreetBuildingGenerationPolicy.SequenceParameter);

@@ -59,6 +59,7 @@ namespace PCGBike.Editor.Buildings
         private void OnDisable()
         {
             StreetBuildingPanelState.Changed -= OnStateChanged;
+            panel.EndDrag();
             if (observedAuthor != null) StreetBuildingPanelState.Unwatch(observedAuthor);
         }
 

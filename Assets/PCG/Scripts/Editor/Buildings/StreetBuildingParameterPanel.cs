@@ -25,6 +25,83 @@ namespace PCGBike.Editor.Buildings
         private int selectedTarget = -1, selectedFace = -1, selectedOverride;
         private readonly StreetBuildingOverrideSelection navigation = new();
         private List<StreetBuildingFacadeDiagram.Segment> segments = new();
+        private RangeDrag drag;
+        private EditorWindow dragWindow;
+
+        // 每个 Inspector 最多一笔草稿。拖动期间既不改 policy，也不触发 HAPI、Undo 或场景标脏。
+        internal sealed class RangeDrag
+        {
+            internal readonly string Name, Hash;
+            internal readonly int Control;
+            private readonly float startMin, startMax;
+            private readonly string kind;
+            internal float Min { get; private set; }
+            internal float Max { get; private set; }
+
+            internal RangeDrag(string name, string kind, string hash, int control, float min, float max)
+            {
+                Name = name; this.kind = kind; Hash = hash; Control = control;
+                startMin = Min = min; startMax = Max = max;
+            }
+
+            internal void Preview(float min, float max, float lower, float upper, bool integer)
+            {
+                Min = Mathf.Clamp(integer ? Mathf.Round(min) : min, lower, upper);
+                Max = Mathf.Clamp(integer ? Mathf.Round(max) : max, Min, upper);
+            }
+
+            internal StreetBuildingGenerationPolicy.Rule Result(string currentHash, bool cancel)
+            {
+                if (cancel || Hash != currentHash || (startMin == Min && startMax == Max)) return null;
+                return Name == StreetBuildingGenerationPolicy.ArcadeDepthParameter
+                    ? StreetBuildingGenerationPolicy.ArcadeDepthCells(Min, Max)
+                    : new StreetBuildingGenerationPolicy.Rule { name = Name, kind = kind, min = Min, max = Max };
+            }
+        }
+
+        private void CheckDragFocus()
+        {
+            if (dragWindow == null || dragWindow != EditorWindow.focusedWindow || !UnityEditorInternal.InternalEditorUtility.isApplicationActive)
+                EndDrag();
+        }
+
+        internal void EndDrag(bool cancel = false)
+        {
+            if (drag == null) return;
+            var previous = drag;
+            drag = null;
+            EditorApplication.update -= CheckDragFocus;
+            dragWindow = null;
+            if (cancel || author == null || asset == null || EditorApplication.isCompiling
+                || EditorApplication.isPlayingOrWillChangePlaymode
+                || author.GetComponent<HEU_HoudiniAssetRoot>()?.HoudiniAsset != asset) return;
+            var state = StreetBuildingPanelState.Get(author);
+            var result = previous.Result(state.CurrentHash, !state.Valid || state.Cooking || state.Requested);
+            if (result == null) return;
+            try { SaveRule(result); }
+            catch (Exception error) { policy = null; state.Error = error.Message; }
+        }
+
+        private void HandleDrag(StreetBuildingPanelState.State state)
+        {
+            if (drag == null) return;
+            var e = Event.current;
+            bool key = e.rawType == EventType.KeyDown;
+            bool escape = key && e.keyCode == KeyCode.Escape;
+            bool enter = key && (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter);
+            bool stale = asset != policyAsset || drag.Hash != state.CurrentHash || !state.Valid || state.Requested || state.Cooking;
+            if (escape || enter || stale)
+            {
+                if (GUIUtility.hotControl == drag.Control) GUIUtility.hotControl = 0;
+                if (escape || enter) e.Use();
+                EndDrag(escape || stale);
+            }
+            else if (GUIUtility.hotControl != drag.Control || e.rawType == EventType.MouseUp)
+            {
+                // 让 MinMaxSlider 自行处理 MouseUp 并释放 hotControl。
+                EndDrag();
+            }
+        }
 
         internal static void Edit(HEU_HoudiniAsset a, string name, double value, bool floating = false)
         {
@@ -40,6 +117,7 @@ namespace PCGBike.Editor.Buildings
         {
             author = owner; asset = owner.GetComponent<HEU_HoudiniAssetRoot>()?.HoudiniAsset;
             var state = StreetBuildingPanelState.Get(owner);
+            HandleDrag(state);
             EditorGUILayout.Space(5);
             EditorGUILayout.LabelField("生成状态", EditorStyles.boldLabel);
             EditorGUILayout.HelpBox(StreetBuildingPanelState.Status(state), string.IsNullOrEmpty(state.Error) ? MessageType.Info : MessageType.Error);
@@ -71,7 +149,8 @@ namespace PCGBike.Editor.Buildings
             bool cookAllowed = asset != null && CanCook(asset);
             if (asset != null && state.Valid && !cookAllowed)
                 EditorGUILayout.HelpBox("可继续编辑参数。Houdini Engine 的设置要求启用建筑后再生成。", MessageType.Info);
-            using (new EditorGUI.DisabledScope(!state.Valid || state.Cooking || state.Requested || owner.ResolveStyle() == null || !policyAvailable || !cookAllowed))
+            bool canGenerate = CanGenerate(state, owner.ResolveStyle(), policyAvailable, cookAllowed);
+            using (new EditorGUI.DisabledScope(!canGenerate))
                 if (GUILayout.Button(state.Cooking ? "生成中…" : "生成"))
                 {
                     try { Generate(asset); }
@@ -105,7 +184,7 @@ namespace PCGBike.Editor.Buildings
                 if (Fold("local", "局部覆盖")) DrawOverrides(state);
                 if (Fold("seed", "种子与调试", false))
                 {
-                    DrawRandom();
+                    DrawRandom(canGenerate);
                     ScopeInt("variation_seed", "变化种子（用途与素材）");
                     ScopeInt("layout_seed", "布局种子（门位与布局）");
                     bool debug = I("debug_metadata_enabled") != 0;
@@ -118,15 +197,9 @@ namespace PCGBike.Editor.Buildings
                 EditorGUILayout.HelpBox(state.Result.summary, MessageType.Info);
         }
 
-        internal static bool Generate(HEU_HoudiniAsset a)
-        {
-            if (!StreetBuildingInstanceParameters.Exists(a, StreetBuildingGenerationPolicy.Parameter)
-                || !StreetBuildingInstanceParameters.Exists(a, StreetBuildingGenerationPolicy.SequenceParameter))
-                throw new InvalidOperationException("当前 HDA 定义缺少区间生成参数；请更新并 Rebuild 实例。");
-            return RequestGeneration(a, StreetBuildingRandom.Group.All);
-        }
+        internal static bool Generate(HEU_HoudiniAsset a) => RequestGeneration(a, StreetBuildingRandom.Group.All);
 
-        private void DrawRandom()
+        private void DrawRandom(bool canGenerate)
         {
             if (!Has("random_algorithm")) return;
             // 界面只使用已观察值，显式生成仍读取 HAPI 中的真实算法。
@@ -144,12 +217,16 @@ namespace PCGBike.Editor.Buildings
             if (selected != strategy) Edit(asset, "random_feasible", selected);
             EditorGUILayout.LabelField("当前方案", string.Join(" / ", StreetBuildingRandom.Groups.Select(g => I("random_seq_" + g).ToString())));
             EditorGUILayout.LabelField("整数候选等概率；可行优先按依赖顺序条件抽样。修改体块会使门窗与附件重新求解。", EditorStyles.wordWrappedMiniLabel);
-            using (new EditorGUI.DisabledScope(!CanCook(asset)))
+            using (new EditorGUI.DisabledScope(!canGenerate))
             {
+                StreetBuildingRandom.Group? request = null;
                 using (new EditorGUILayout.HorizontalScope())
                     for (int i = 0; i < 4; i++)
-                        if (GUILayout.Button(new[] { "重抽体块", "重抽首层", "重抽标准层", "重抽附件" }[i])) GenerateGroup(asset, (StreetBuildingRandom.Group)i);
-                if (GUILayout.Button("复现当前方案（不推进序号）")) GenerateGroup(asset, StreetBuildingRandom.Group.Replay);
+                        if (GUILayout.Button(new[] { "重抽体块", "重抽首层", "重抽标准层", "重抽附件" }[i])) request = (StreetBuildingRandom.Group)i;
+                if (GUILayout.Button("复现当前方案（不推进序号）")) request = StreetBuildingRandom.Group.Replay;
+                if (request.HasValue)
+                    try { GenerateGroup(asset, request.Value); }
+                    catch (Exception exception) { StreetBuildingPanelState.Fail(author, exception.Message); }
             }
             var copyState = StreetBuildingPanelState.Get(author);
             using (new EditorGUI.DisabledScope(copyState.NeedsResultValidation || copyState.Result == null || copyState.Result.inputHash != copyState.CurrentHash))
@@ -157,29 +234,49 @@ namespace PCGBike.Editor.Buildings
         }
 
         internal static bool GenerateGroup(HEU_HoudiniAsset a, StreetBuildingRandom.Group group)
-        {
-            if (!StreetBuildingRandom.Enabled(a)) throw new InvalidOperationException("请先显式启用随机算法 V2。");
-            return RequestGeneration(a, group);
-        }
+            => RequestGeneration(a, group);
 
         private static bool CanCook(HEU_HoudiniAsset a) => a.gameObject.activeInHierarchy || HEU_PluginSettings.CookDisabledGameObjects;
 
+        internal static bool CanGenerate(StreetBuildingPanelState.State state, StreetBuildingStyleConfig style, bool hasPolicy, bool cookAllowed)
+            => state.Valid && !state.Cooking && !state.Requested && style != null && hasPolicy && cookAllowed;
+
         private static bool RequestGeneration(HEU_HoudiniAsset a, StreetBuildingRandom.Group group)
         {
+            if (a == null) return false;
             var owner = a.GetComponentInParent<StreetBuildingAuthoring>(true);
+            if (owner == null || owner.ResolveStyle() == null) return false;
             var state = StreetBuildingPanelState.Get(owner);
-            if (state.Cooking || state.Requested || !CanCook(a)) return false;
+            if (state.Cooking || state.Requested || !CanCook(a) || a.CookStatus != HEU_AssetCookStatusWrapper.NONE) return false;
+            if (a.AssetID < 0 || a.GetAssetSession(false)?.IsNodeValid(a.AssetID, a.NodeInfo.uniqueHoudiniNodeId) != true) return false;
+            if (!StreetBuildingInstanceParameters.Exists(a, StreetBuildingGenerationPolicy.Parameter)
+                || !StreetBuildingInstanceParameters.Exists(a, StreetBuildingGenerationPolicy.SequenceParameter)
+                || !StreetBuildingInstanceParameters.Exists(a, "ground_quantity_mode"))
+                throw new InvalidOperationException("当前 HDA 定义缺少区间生成参数；请更新并 Rebuild 实例。");
+            if (group != StreetBuildingRandom.Group.All && !StreetBuildingRandom.Enabled(a))
+                throw new InvalidOperationException("请先显式启用随机算法 V2。");
             a.AutoCookOnParameterChange = false; a.SessionSyncAutoCook = false;
-            StreetBuildingRecook.Attach(); StreetBuildingRecook.ArmRandomGroup(a, group);
+            StreetBuildingRecook.Bind(owner);
+            StreetBuildingRecook.ArmRandomGroup(a, group);
             // 停用实例重新打开后不会运行 OnEnable 注册异步更新；显式生成走原生同步入口。
             bool async = a.gameObject.activeInHierarchy;
-            bool accepted;
-            try { accepted = a.RequestCook(true, async, true, true); }
-            catch { StreetBuildingRecook.DisarmGeneration(a); throw; }
-            if (!async || !accepted) StreetBuildingRecook.DisarmGeneration(a);
-            if (accepted) state.Requested = async;
-            else StreetBuildingPanelState.Fail(owner, "生成请求未被接受");
-            return accepted;
+            bool accepted = false;
+            state.Requested = async;
+            try
+            {
+                accepted = a.RequestCook(true, async, true, true);
+                if (!accepted) StreetBuildingPanelState.Fail(owner, "生成请求未被接受");
+                else if (state.Requested) StreetBuildingRecook.WatchRequest(a, owner, state);
+                return accepted;
+            }
+            finally
+            {
+                if (!accepted || !async)
+                {
+                    state.Requested = false;
+                    StreetBuildingRecook.DisarmGeneration(a);
+                }
+            }
         }
 
         private void DrawMassing(StreetBuildingPanelState.State state)
@@ -603,26 +700,17 @@ namespace PCGBike.Editor.Buildings
             }
 
             EditorGUILayout.LabelField("店面退深（格，沿各临街面外沿向内，每栋一次）");
-            EditorGUI.BeginChangeCheck();
-            using (new EditorGUILayout.HorizontalScope())
-            {
-                min = EditorGUILayout.DelayedIntField(Mathf.RoundToInt(min), GUILayout.Width(45));
-                EditorGUILayout.MinMaxSlider(ref min, ref max, lower, upper);
-                max = EditorGUILayout.DelayedIntField(Mathf.RoundToInt(max), GUILayout.Width(45));
-            }
-            bool changed = EditorGUI.EndChangeCheck();
-            min = Mathf.Clamp(Mathf.Round(min), lower, upper);
-            max = Mathf.Clamp(Mathf.Round(max), min, upper);
-            if (legacy && !changed)
+            DrawEndpoints(depth, "number", ref min, ref max, lower, upper, true, true);
+            if (legacy && drag?.Name != depth)
             {
                 string metres = rule.min == rule.max ? $"{rule.min:0.###}" : $"{rule.min:0.###}～{rule.max:0.###}";
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     EditorGUILayout.LabelField($"当前沿用 {metres} 米", EditorStyles.miniLabel);
-                    changed = GUILayout.Button("采用当前格数", GUILayout.ExpandWidth(false));
+                    if (GUILayout.Button("采用当前格数", GUILayout.ExpandWidth(false)))
+                        SaveRule(StreetBuildingGenerationPolicy.ArcadeDepthCells(min, max));
                 }
             }
-            if (changed) SaveRule(StreetBuildingGenerationPolicy.ArcadeDepthCells(min, max));
             string mode = min == max ? "固定" : "每栋随机取一个整数";
             string scale = usableWidth ? $"，1 格 = {cellWidth:0.###} 米" : "，缺少有效素材格宽";
             EditorGUILayout.LabelField($"{mode}{scale}。实际退深见生成诊断。", EditorStyles.miniLabel);
@@ -634,27 +722,8 @@ namespace PCGBike.Editor.Buildings
             var rule = StreetBuildingGenerationPolicy.Number(policy, name, fallbackMin, fallbackMax);
             float min = rule.min, max = rule.max;
             EditorGUILayout.LabelField(label);
-            using (new EditorGUILayout.HorizontalScope())
-            {
-                EditorGUI.BeginChangeCheck();
-                if (editIntegerEndpoints)
-                    min = EditorGUILayout.DelayedIntField(Mathf.RoundToInt(min), GUILayout.Width(45));
-                else
-                    GUILayout.Label(integer ? Mathf.RoundToInt(min).ToString() : min.ToString("0.###", CultureInfo.InvariantCulture), GUILayout.Width(45));
-                EditorGUILayout.MinMaxSlider(ref min, ref max, lower, upper);
-                if (editIntegerEndpoints)
-                    max = EditorGUILayout.DelayedIntField(Mathf.RoundToInt(max), GUILayout.Width(45));
-                if (EditorGUI.EndChangeCheck())
-                {
-                    min = integer ? Mathf.Round(min) : min;
-                    max = integer ? Mathf.Round(max) : max;
-                    min = Mathf.Clamp(min, lower, upper);
-                    max = Mathf.Clamp(max, min, upper);
-                    SaveRule(new StreetBuildingGenerationPolicy.Rule { name = name, kind = rule.kind == "quantity" ? "quantity" : "number", min = min, max = max });
-                }
-                if (!editIntegerEndpoints)
-                    GUILayout.Label(integer ? Mathf.RoundToInt(max).ToString() : max.ToString("0.###", CultureInfo.InvariantCulture), GUILayout.Width(45));
-            }
+            DrawEndpoints(name, rule.kind == "quantity" ? "quantity" : "number",
+                ref min, ref max, lower, upper, integer, editIntegerEndpoints);
             string status = min == max ? "固定" : "随机范围";
             if (!editIntegerEndpoints && StreetBuildingPanelState.Get(author).Result != null)
             {
@@ -664,6 +733,42 @@ namespace PCGBike.Editor.Buildings
                     : integer ? I(name).ToString(CultureInfo.InvariantCulture) : F(name).ToString("0.###", CultureInfo.InvariantCulture));
             }
             EditorGUILayout.LabelField(status, EditorStyles.miniLabel);
+        }
+
+        private void DrawEndpoints(string name, string kind, ref float min, ref float max,
+            float lower, float upper, bool integer, bool editable)
+        {
+            float originalMin = min, originalMax = max;
+            if (drag?.Name == name) { min = drag.Min; max = drag.Max; }
+            using var row = new EditorGUILayout.HorizontalScope();
+            EditorGUI.BeginChangeCheck();
+            if (editable) min = EditorGUILayout.DelayedIntField(Mathf.RoundToInt(min), GUILayout.Width(45));
+            else GUILayout.Label(integer ? Mathf.RoundToInt(min).ToString() : min.ToString("0.###", CultureInfo.InvariantCulture), GUILayout.Width(45));
+            EditorGUI.BeginChangeCheck();
+            EditorGUILayout.MinMaxSlider(ref min, ref max, lower, upper);
+            bool sliding = EditorGUI.EndChangeCheck() && GUIUtility.hotControl != 0
+                && Event.current.rawType is EventType.MouseDown or EventType.MouseDrag;
+            if (editable) max = EditorGUILayout.DelayedIntField(Mathf.RoundToInt(max), GUILayout.Width(45));
+            if (EditorGUI.EndChangeCheck())
+            {
+                if (drag == null)
+                {
+                    drag = new RangeDrag(name, kind, policyHash, GUIUtility.hotControl, originalMin, originalMax);
+                    if (sliding)
+                    {
+                        dragWindow = EditorWindow.focusedWindow;
+                        EditorApplication.update += CheckDragFocus;
+                    }
+                }
+                if (drag.Name == name)
+                {
+                    drag.Preview(min, max, lower, upper, integer);
+                    min = drag.Min; max = drag.Max;
+                    // DelayedIntField 已在回车或失焦时确认，直接共用一次提交。
+                    if (!sliding) EndDrag();
+                }
+            }
+            if (!editable) GUILayout.Label(integer ? Mathf.RoundToInt(max).ToString() : max.ToString("0.###", CultureInfo.InvariantCulture), GUILayout.Width(45));
         }
         private void SaveRule(StreetBuildingGenerationPolicy.Rule rule)
         {
