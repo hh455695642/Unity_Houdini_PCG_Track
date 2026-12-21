@@ -19,6 +19,10 @@ namespace PCG.CityRoad.Editor
     /// </summary>
     internal static class CityRoadSafeRebuild
     {
+        internal const string MenuRoot = "PCG/城市道路/";
+        private const string RebuildMenu = MenuRoot + "安全重建所选道路";
+        private const string VariedLayoutMenu = MenuRoot + "批量工具/开启错落布置并生成";
+
         private const string CityRoadAssetPath =
             "Assets/PCG/HDA/City/CityRoad.hda";
         private const int ExpectedAssetConnectorCount = 0;
@@ -60,7 +64,7 @@ namespace PCG.CityRoad.Editor
             typeof(bool)
         };
 
-        [MenuItem("PCG/CityRoad/Safe Rebuild Selected", priority = 2100)]
+        [MenuItem(RebuildMenu, priority = 2100)]
         private static void RebuildSelected()
         {
             var roots = new HashSet<HEU_HoudiniAssetRoot>();
@@ -98,7 +102,7 @@ namespace PCG.CityRoad.Editor
                 roots.Count);
         }
 
-        [MenuItem("PCG/CityRoad/Safe Rebuild Selected", true)]
+        [MenuItem(RebuildMenu, true)]
         private static bool ValidateRebuildSelected()
         {
             foreach (GameObject selected in Selection.gameObjects)
@@ -120,7 +124,7 @@ namespace PCG.CityRoad.Editor
 
         // Editor-only authoring action. The HDA owns the generation rule;
         // this menu changes only the selected instance's public toggle.
-        [MenuItem("PCG/CityRoad/Enable Varied Layout Selected", priority = 2101)]
+        [MenuItem(VariedLayoutMenu, priority = 2130)]
         private static void EnableVariedLayoutSelected()
         {
             foreach (GameObject selected in Selection.gameObjects)
@@ -168,7 +172,7 @@ namespace PCG.CityRoad.Editor
             }
         }
 
-        [MenuItem("PCG/CityRoad/Enable Varied Layout Selected", true)]
+        [MenuItem(VariedLayoutMenu, true)]
         private static bool ValidateEnableVariedLayoutSelected()
         {
             return ValidateRebuildSelected();

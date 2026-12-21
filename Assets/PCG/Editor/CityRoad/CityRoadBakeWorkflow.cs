@@ -19,6 +19,9 @@ namespace PCG.CityRoad.Editor
     /// </summary>
     internal static class CityRoadBakeWorkflow
     {
+        private const string UpdateBakeMenu = CityRoadSafeRebuild.MenuRoot + "重建、校验并更新 Bake…";
+        private const string CheckBakeMenu = CityRoadSafeRebuild.MenuRoot + "检查已加载道路的 Bake";
+
         private const string BakeRoot = "Assets/PCG/Generated/Road/CityRoad";
         private const string OverridesName = "CityRoad_Overrides";
         private const string BakeSuffix = "_Bake";
@@ -39,16 +42,31 @@ namespace PCG.CityRoad.Editor
             "OUT_STREET_TREES",
             "OUT_STREET_TREE_PITS",
         };
-        [MenuItem("PCG/CityRoad/Cook + Validate + Update Bake Selected", priority = 2110)]
+
+        [MenuItem(UpdateBakeMenu, priority = 2110)]
         private static void CookValidateAndBakeSelected()
         {
-            List<HEU_HoudiniAssetRoot> targets = GetTargets();
+            List<HEU_HoudiniAssetRoot> targets = GetTargets(out bool usingSingleLoaded);
             if (targets.Count == 0)
             {
                 Debug.LogError(
                     "CityRoad Bake: select a CityRoad HDA, or keep exactly one CityRoad HDA loaded.");
                 return;
             }
+
+            // 只在菜单入口确认一次，取消时尚未触发重建、材质同步或资产写入。
+            var message = new StringBuilder();
+            if (usingSingleLoaded)
+                message.AppendLine("未选中有效道路，将使用已加载场景中唯一的 CityRoad 实例。");
+            message.AppendLine($"将重建并校验 {targets.Count} 条道路，更新场景实例并写入以下 Prefab。已有的生成内容会被覆盖。");
+            foreach (HEU_HoudiniAssetRoot target in targets)
+            {
+                message.AppendLine();
+                message.AppendLine($"{target.gameObject.scene.name} / {GetHierarchyPath(target.transform)}");
+                message.AppendLine(GetPrefabPath(target));
+            }
+            if (!EditorUtility.DisplayDialog("确认更新道路 Bake", message.ToString(), "重建并更新", "取消"))
+                return;
 
             int succeeded = 0;
             foreach (HEU_HoudiniAssetRoot target in targets)
@@ -63,13 +81,13 @@ namespace PCG.CityRoad.Editor
                 targets.Count);
         }
 
-        [MenuItem("PCG/CityRoad/Cook + Validate + Update Bake Selected", true)]
+        [MenuItem(UpdateBakeMenu, true)]
         private static bool ValidateCookValidateAndBakeSelected()
         {
-            return GetTargets().Count > 0;
+            return GetTargets(out _).Count > 0;
         }
 
-        [MenuItem("PCG/CityRoad/Validate Loaded Bake Contract", priority = 2111)]
+        [MenuItem(CheckBakeMenu, priority = 2111)]
         private static void ValidateLoadedBakeContract()
         {
             List<HEU_HoudiniAssetRoot> targets = GetLoadedCityRoadRoots();
@@ -228,8 +246,9 @@ namespace PCG.CityRoad.Editor
             return true;
         }
 
-        private static List<HEU_HoudiniAssetRoot> GetTargets()
+        private static List<HEU_HoudiniAssetRoot> GetTargets(out bool usingSingleLoaded)
         {
+            usingSingleLoaded = false;
             var selected = new HashSet<HEU_HoudiniAssetRoot>();
             foreach (GameObject gameObject in Selection.gameObjects)
             {
@@ -247,7 +266,8 @@ namespace PCG.CityRoad.Editor
                 return selected.ToList();
 
             List<HEU_HoudiniAssetRoot> loaded = GetLoadedCityRoadRoots();
-            return loaded.Count == 1 ? loaded : new List<HEU_HoudiniAssetRoot>();
+            usingSingleLoaded = loaded.Count == 1;
+            return usingSingleLoaded ? loaded : new List<HEU_HoudiniAssetRoot>();
         }
 
         private static List<HEU_HoudiniAssetRoot> GetLoadedCityRoadRoots()

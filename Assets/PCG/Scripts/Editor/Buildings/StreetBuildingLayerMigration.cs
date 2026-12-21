@@ -9,12 +9,6 @@ namespace PCGBike.Editor.Buildings
 {
     public static class StreetBuildingLayerMigration
     {
-        [MenuItem("Assets/Create/PCG/Street Building/Style Config")]
-        private static void CreateStyleAsset()
-        {
-            ProjectWindowUtil.CreateAsset(CreateStyle(), "SBStyle_New.asset");
-        }
-
         internal static StreetBuildingStyleConfig CreateStyle()
         {
             var style = ScriptableObject.CreateInstance<StreetBuildingStyleConfig>();
@@ -35,8 +29,7 @@ namespace PCGBike.Editor.Buildings
             if (style.MigrateArcade()) EditorUtility.SetDirty(style);
         }
 
-        // Do not save automatically: the regression gate owns persistence.
-        [MenuItem("PCG/Street Building/Migrate All Styles To Layers")]
+        // 保留旧配置批处理接口。日常迁移由 Inspector 按需提示，避免误触全项目迁移。
         public static void MigrateAll()
         {
             var originals = new Dictionary<StreetBuildingStyleConfig, string>();

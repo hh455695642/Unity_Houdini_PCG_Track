@@ -11,7 +11,7 @@ namespace PCGBike.Track.Authoring
     /// </summary>
     [MovedFrom(true, "PCGBike.Authoring", "Assembly-CSharp", "TrackSplineHoudiniInputSettings")]
     [DisallowMultipleComponent]
-    [AddComponentMenu("PCG Bike/Track/Houdini Input Authoring")]
+    [AddComponentMenu("PCG/赛道/样条输入设置")]
     public sealed class TrackSplineHoudiniInputAuthoring : MonoBehaviour
     {
         [FormerlySerializedAs("_enableRotationUpload")]

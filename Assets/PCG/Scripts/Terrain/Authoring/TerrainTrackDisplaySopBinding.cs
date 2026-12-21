@@ -21,7 +21,7 @@ namespace PCGBike.Terrain.Authoring
     [MovedFrom(true, "PCGBike.Authoring", "Assembly-CSharp", "TerrainTrackDisplayBinding")]
     [ExecuteAlways]
     [DisallowMultipleComponent]
-    [AddComponentMenu("PCG Bike/Terrain/Track Display SOP Binding")]
+    [AddComponentMenu("PCG/地形/绑定赛道显示节点（SOP）")]
     public sealed class TerrainTrackDisplaySopBinding : MonoBehaviour
     {
 #if UNITY_EDITOR
@@ -735,7 +735,7 @@ namespace PCGBike.Terrain.Authoring
             return true;
         }
 
-        [ContextMenu("Bind And Rebuild Terrain")]
+        [ContextMenu("绑定赛道并重建地形")]
         public void RebindNow()
         {
             if (Application.isPlaying)
@@ -747,7 +747,7 @@ namespace PCGBike.Terrain.Authoring
             Schedule(0.0);
         }
 
-        [ContextMenu("Detach And Restore Base Terrain")]
+        [ContextMenu("解除绑定并恢复基础地形")]
         public void DetachAndRestoreBaseNow()
         {
             if (Application.isPlaying)

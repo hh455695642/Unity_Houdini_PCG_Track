@@ -7,7 +7,7 @@ namespace PCGBike.Buildings
     /// cooks or saves automatically; explicit editor commands own persistence.
     /// </summary>
     [DisallowMultipleComponent]
-    [AddComponentMenu("PCG Bike/Street Building/Authoring")]
+    [AddComponentMenu("PCG/沿街建筑/建筑编辑")]
     public sealed class StreetBuildingAuthoring : MonoBehaviour
     {
         public enum MissingModuleDisplay { Graybox = 0, Empty = 1 }

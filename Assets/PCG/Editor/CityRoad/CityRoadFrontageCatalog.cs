@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace PCG.CityRoad.Editor
 {
-    [CreateAssetMenu(menuName = "PCG/CityRoad/Frontage Catalog", fileName = "CityRoadFrontageCatalog")]
+    [CreateAssetMenu(menuName = "PCG/城市道路/普通楼临街规格", fileName = "CityRoadFrontageCatalog")]
     public sealed class CityRoadFrontageCatalog : ScriptableObject
     {
         internal const string ModeParameter = "building_fit_frontage";

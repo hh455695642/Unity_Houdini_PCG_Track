@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace PCG.CityRoad
 {
-    [AddComponentMenu("PCG/City Road/Local Frontage")]
+    [AddComponentMenu("PCG/城市道路/局部临街建筑替换")]
     public sealed class CityRoadLocalFrontage : MonoBehaviour
     {
         [Serializable]

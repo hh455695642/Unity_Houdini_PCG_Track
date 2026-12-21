@@ -12,7 +12,7 @@ namespace PCGBike.Track.Authoring
     [MovedFrom(true, "PCGBike.Authoring", "Assembly-CSharp", "TrackSplineHoudiniSync")]
     [ExecuteAlways]
     [DisallowMultipleComponent]
-    [AddComponentMenu("PCG Bike/Track/Houdini Cook Sync")]
+    [AddComponentMenu("PCG/赛道/样条生成同步")]
     public sealed class TrackSplineHoudiniCookSync : MonoBehaviour
     {
         private const string CurveInputParameter = "unity_curve_input";
@@ -195,7 +195,7 @@ namespace PCGBike.Track.Authoring
             _reloadDeadline = -1.0;
         }
 
-        [ContextMenu("Cook Bound Spline Now")]
+        [ContextMenu("立即生成绑定的赛道样条")]
         private void CookBoundSplineNow()
         {
             if (!Application.isPlaying)

@@ -85,6 +85,7 @@ namespace PCGBike.Editor.Buildings
 
             StreetBuildingAuthoring authoring = (StreetBuildingAuthoring)target;
             if (styleChanged) StreetBuildingPanelState.Observe(authoring);
+            StreetBuildingMobilePrefab.DrawSettings(authoring);
             panel.Draw(authoring);
             if (!string.IsNullOrEmpty(authoring.MissingModuleSummary))
                 EditorGUILayout.HelpBox("自动缺项占位（上次成功应用）：\n" + authoring.MissingModuleSummary, MessageType.Info);

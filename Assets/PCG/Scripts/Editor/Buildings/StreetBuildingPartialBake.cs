@@ -27,8 +27,16 @@ namespace PCGBike.Editor.Buildings
                 if (asset == null) continue;
                 asset.PreAssetEvent.RemoveListener(BeforeBake);
                 asset.PreAssetEvent.AddListener(BeforeBake);
-                StreetBuildingPipeBake.Attach(asset);
+                AttachPostBake(asset);
             }
+        }
+
+        private static void AttachPostBake(HEU_HoudiniAsset asset)
+        {
+            // 保持顺序，移动端副本必须包含整管合并后的最终结果。
+            StreetBuildingPipeBake.Attach(asset);
+            asset.BakedDataEvent.RemoveListener(StreetBuildingMobilePrefab.AfterBake);
+            asset.BakedDataEvent.AddListener(StreetBuildingMobilePrefab.AfterBake);
         }
 
         private static void BeforeBake(HEU_PreAssetEventData data)
@@ -45,7 +53,7 @@ namespace PCGBike.Editor.Buildings
             var asset = authoring.GetComponent<HEU_HoudiniAssetRoot>()?.HoudiniAsset;
             // A synchronous Apply -> Bake may occur before hierarchyChanged/delayCall.
             // Register here as well so public native Bake always receives pipe consolidation.
-            if (asset != null) StreetBuildingPipeBake.Attach(asset);
+            if (asset != null) AttachPostBake(asset);
             if (asset == null || asset.LastCookResult != HEU_AssetCookResultWrapper.SUCCESS)
                 throw new InvalidOperationException("请先成功应用风格并 Cook，再执行 Bake。");
             if (asset.CookStatus != HEU_AssetCookStatusWrapper.NONE)

@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace PCG.CityRoad.Editor
 {
-    [CreateAssetMenu(menuName = "PCG/CityRoad/Corner Catalog", fileName = "CityRoadCornerCatalog")]
+    [CreateAssetMenu(menuName = "PCG/城市道路/角楼双立面规格", fileName = "CityRoadCornerCatalog")]
     public sealed class CityRoadCornerCatalog : ScriptableObject
     {
         internal const string ModeParameter = "building_corners_enabled";
